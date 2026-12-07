@@ -1,0 +1,7 @@
+bin/
+obj/
+.vs/
+*.user
+# 登入資料絕不進版控
+*token*
+client_secret*.json
