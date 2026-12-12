@@ -1,0 +1,743 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Threading;
+
+namespace DeskHub;
+
+record GoogleCalendarInfo(string Id, string Summary, bool Primary, string ColorHex, bool CanWrite, bool Selected);
+
+static class GoogleCalendarService
+{
+    const string AuthEndpoint = "https://accounts.google.com/o/oauth2/v2/auth";
+    const string TokenEndpoint = "https://oauth2.googleapis.com/token";
+    const string CalendarBase = "https://www.googleapis.com/calendar/v3";
+    const string Scope = "https://www.googleapis.com/auth/calendar";
+
+    static readonly string TokenPath = Path.Combine(Settings.Dir, "google_auth.dat");
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    static readonly SemaphoreSlim SyncLock = new(1, 1);
+
+    static TokenData? tokens;
+    static DispatcherTimer? debounceTimer;
+    static DateTime cachedFrom = DateTime.Today.AddDays(-60);
+    static DateTime cachedTo = DateTime.Today.AddDays(60);
+
+    public static bool IsConnected => tokens is { RefreshToken.Length: > 0 } || tokens is { AccessToken.Length: > 0 };
+    public static string AccountName => tokens?.AccountEmail ?? "";
+    public static bool IsSyncing { get; private set; }
+    public static string LastError { get; private set; } = "";
+    public static event Action? StateChanged;
+
+    class TokenData
+    {
+        public string AccessToken { get; set; } = "";
+        public string RefreshToken { get; set; } = "";
+        public DateTime ExpiresAtUtc { get; set; }
+        public string AccountEmail { get; set; } = "";
+    }
+
+    static GoogleCalendarService()
+    {
+        tokens = LoadTokens();
+    }
+
+    public static void ScheduleTaskSync()
+    {
+        if (!IsConnected || !Settings.Current.GoogleSyncTodo) return;
+        Application.Current?.Dispatcher.Invoke(() =>
+        {
+            debounceTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+            debounceTimer.Tick -= OnDebounceTick;
+            debounceTimer.Tick += OnDebounceTick;
+            debounceTimer.Stop();
+            debounceTimer.Start();
+        });
+    }
+
+    static void OnDebounceTick(object? sender, EventArgs e)
+    {
+        debounceTimer?.Stop();
+        _ = SyncTasksOnlyAsync();
+    }
+
+    public static async Task<(bool Ok, string Message)> ConnectAsync(CancellationToken ct = default)
+    {
+        var clientId = Settings.Current.GoogleClientId.Trim();
+        if (string.IsNullOrEmpty(clientId))
+            return (false, "請先填入 Google OAuth Client ID。");
+
+        var clientSecret = Settings.Current.GoogleClientSecret.Trim();
+        var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
+        var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        var state = Base64Url(RandomNumberGenerator.GetBytes(16));
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var redirectUri = $"http://127.0.0.1:{port}/";
+
+        try
+        {
+            var authUrl = $"{AuthEndpoint}?" +
+                $"client_id={Uri.EscapeDataString(clientId)}" +
+                $"&redirect_uri={Uri.EscapeDataString(redirectUri)}" +
+                $"&response_type=code" +
+                $"&scope={Uri.EscapeDataString(Scope)}" +
+                $"&code_challenge={Uri.EscapeDataString(challenge)}" +
+                $"&code_challenge_method=S256" +
+                $"&state={Uri.EscapeDataString(state)}" +
+                $"&access_type=offline" +
+                $"&prompt=consent";
+
+            Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
+
+            var code = await WaitForOAuthCodeAsync(listener, state, ct);
+            if (string.IsNullOrEmpty(code))
+                return (false, "授權未完成或已取消。");
+
+            var form = new Dictionary<string, string>
+            {
+                ["code"] = code,
+                ["client_id"] = clientId,
+                ["redirect_uri"] = redirectUri,
+                ["grant_type"] = "authorization_code",
+                ["code_verifier"] = verifier,
+            };
+            if (!string.IsNullOrEmpty(clientSecret))
+                form["client_secret"] = clientSecret;
+
+            using var resp = await Http.PostAsync(TokenEndpoint, new FormUrlEncodedContent(form), ct);
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return (false, $"交換 Token 失敗：{(int)resp.StatusCode} {ExtractError(json)}");
+
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var access = root.GetProperty("access_token").GetString() ?? "";
+            var refresh = root.TryGetProperty("refresh_token", out var rt) ? rt.GetString() ?? "" : "";
+            var expiresIn = root.TryGetProperty("expires_in", out var exp) ? exp.GetInt32() : 3600;
+
+            tokens = new TokenData
+            {
+                AccessToken = access,
+                RefreshToken = refresh,
+                ExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(60, expiresIn - 60)),
+            };
+
+            var calendars = await GetCalendarsAsync(ct);
+            var primary = calendars.FirstOrDefault(c => c.Primary) ?? calendars.FirstOrDefault(c => c.CanWrite) ?? calendars.FirstOrDefault();
+            if (primary != null)
+            {
+                tokens.AccountEmail = primary.Id;
+                Settings.Current.GoogleCalendarId = primary.Primary ? "primary" : primary.Id;
+            }
+            if (Settings.Current.GoogleVisibleCalendarIds.Count == 0)
+            {
+                foreach (var c in calendars.Where(c => c.Selected || c.Primary))
+                    Settings.Current.GoogleVisibleCalendarIds.Add(c.Id);
+            }
+            Settings.Current.Save();
+
+            SaveTokens(tokens);
+            LastError = "";
+            NotifyStateChanged();
+            await SyncAllAsync(ct);
+            return (true, "已成功連結 Google 日曆。");
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "授權已逾時或取消。");
+        }
+        catch (Exception ex)
+        {
+            return (false, "連結失敗：" + ex.Message);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    public static void Disconnect()
+    {
+        tokens = null;
+        LastError = "";
+        try { if (File.Exists(TokenPath)) File.Delete(TokenPath); } catch { }
+        Hub.GoogleEvents.Clear();
+        Hub.Save();
+        Hub.Refresh();
+        NotifyStateChanged();
+    }
+
+    public static async Task<List<GoogleCalendarInfo>> GetCalendarsAsync(CancellationToken ct = default)
+    {
+        var list = new List<GoogleCalendarInfo>();
+        var access = await EnsureAccessTokenAsync(ct);
+        if (string.IsNullOrEmpty(access)) return list;
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{CalendarBase}/users/me/calendarList");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        using var resp = await Http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode) return list;
+
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+        if (!doc.RootElement.TryGetProperty("items", out var items)) return list;
+
+        foreach (var item in items.EnumerateArray())
+        {
+            var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+            var summary = item.TryGetProperty("summary", out var sumEl) ? sumEl.GetString() ?? id : id;
+            var primary = item.TryGetProperty("primary", out var priEl) && priEl.GetBoolean();
+            var color = item.TryGetProperty("backgroundColor", out var colEl) ? colEl.GetString() ?? "" : "";
+            var role = item.TryGetProperty("accessRole", out var roleEl) ? roleEl.GetString() ?? "" : "";
+            var canWrite = role is "owner" or "writer";
+            var selected = !item.TryGetProperty("selected", out var selEl) || selEl.GetBoolean();
+            if (!string.IsNullOrEmpty(id))
+                list.Add(new GoogleCalendarInfo(id, primary ? $"{summary}（主日曆）" : summary, primary, color, canWrite, selected));
+        }
+        return list;
+    }
+
+    public static async Task EnsureRangeAsync(DateTime from, DateTime to)
+    {
+        if (!IsConnected || !Settings.Current.GoogleShowEvents) return;
+        if (from >= cachedFrom && to <= cachedTo) return;
+        cachedFrom = from < cachedFrom ? from.AddDays(-30) : cachedFrom;
+        cachedTo = to > cachedTo ? to.AddDays(30) : cachedTo;
+        await SyncAllAsync();
+    }
+
+    public static async Task<bool> SyncTasksOnlyAsync(CancellationToken ct = default)
+    {
+        if (!IsConnected) return false;
+        await SyncLock.WaitAsync(ct);
+        try
+        {
+            SetSyncing(true);
+            var access = await EnsureAccessTokenAsync(ct);
+            if (string.IsNullOrEmpty(access)) return false;
+
+            await FlushPendingDeletesAsync(access, ct);
+            if (Settings.Current.GoogleSyncTodo)
+                await PushTodoTasksAsync(access, ct);
+
+            Settings.Current.GoogleLastSyncAt = DateTime.Now;
+            Settings.Current.Save();
+            LastError = "";
+            Application.Current?.Dispatcher.Invoke(() => Hub.Commit(triggerSync: false));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            return false;
+        }
+        finally
+        {
+            SetSyncing(false);
+            SyncLock.Release();
+        }
+    }
+
+    public static async Task<bool> SyncAllAsync(CancellationToken ct = default)
+    {
+        if (!IsConnected) return false;
+        await SyncLock.WaitAsync(ct);
+        try
+        {
+            SetSyncing(true);
+            var access = await EnsureAccessTokenAsync(ct);
+            if (string.IsNullOrEmpty(access)) return false;
+
+            await FlushPendingDeletesAsync(access, ct);
+            if (Settings.Current.GoogleSyncTodo)
+                await PushTodoTasksAsync(access, ct);
+
+            if (Settings.Current.GoogleShowEvents)
+                await PullEventsAsync(access, cachedFrom, cachedTo, ct);
+            else
+                Application.Current?.Dispatcher.Invoke(() => Hub.GoogleEvents.Clear());
+
+            Settings.Current.GoogleLastSyncAt = DateTime.Now;
+            Settings.Current.Save();
+            LastError = "";
+            Application.Current?.Dispatcher.Invoke(() => Hub.Commit(triggerSync: false));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            return false;
+        }
+        finally
+        {
+            SetSyncing(false);
+            SyncLock.Release();
+        }
+    }
+
+    static async Task FlushPendingDeletesAsync(string access, CancellationToken ct)
+    {
+        List<PendingGoogleDelete> snapshot = [];
+        Application.Current?.Dispatcher.Invoke(() => snapshot = Hub.PendingGoogleDeletes.ToList());
+        if (snapshot.Count == 0) return;
+
+        var done = new List<PendingGoogleDelete>();
+        foreach (var item in snapshot)
+        {
+            var url = $"{CalendarBase}/calendars/{Uri.EscapeDataString(item.CalendarId)}/events/{Uri.EscapeDataString(item.EventId)}";
+            using var req = new HttpRequestMessage(HttpMethod.Delete, url);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            using var resp = await Http.SendAsync(req, ct);
+            if (resp.IsSuccessStatusCode || resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+                done.Add(item);
+        }
+        if (done.Count > 0)
+        {
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                foreach (var d in done) Hub.PendingGoogleDeletes.Remove(d);
+            });
+        }
+    }
+
+    static async Task PushTodoTasksAsync(string access, CancellationToken ct)
+    {
+        var calId = string.IsNullOrWhiteSpace(Settings.Current.GoogleCalendarId)
+            ? "primary"
+            : Settings.Current.GoogleCalendarId;
+
+        List<TodoTask> tasks = [];
+        Application.Current?.Dispatcher.Invoke(() => tasks = Hub.Tasks.ToList());
+
+        foreach (var task in tasks)
+        {
+            if (task.DueDate is not DateTime due)
+            {
+                if (!string.IsNullOrEmpty(task.GoogleEventId))
+                {
+                    var oldCal = string.IsNullOrEmpty(task.GoogleCalendarId) ? calId : task.GoogleCalendarId;
+                    await DeleteRemoteEventAsync(access, oldCal, task.GoogleEventId, ct);
+                    Application.Current?.Dispatcher.Invoke(() =>
+                    {
+                        task.GoogleEventId = null;
+                        task.GoogleCalendarId = null;
+                        task.GoogleSyncedAt = null;
+                    });
+                }
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(task.GoogleEventId) &&
+                !string.IsNullOrEmpty(task.GoogleCalendarId) &&
+                task.GoogleCalendarId != calId)
+            {
+                await DeleteRemoteEventAsync(access, task.GoogleCalendarId, task.GoogleEventId, ct);
+                Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    task.GoogleEventId = null;
+                    task.GoogleCalendarId = null;
+                });
+            }
+
+            var payload = BuildTaskEventPayload(task, due);
+            var body = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+            if (!string.IsNullOrEmpty(task.GoogleEventId))
+            {
+                var patchUrl = $"{CalendarBase}/calendars/{Uri.EscapeDataString(calId)}/events/{Uri.EscapeDataString(task.GoogleEventId)}";
+                using var req = new HttpRequestMessage(HttpMethod.Patch, patchUrl) { Content = body };
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+                using var resp = await Http.SendAsync(req, ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    Application.Current?.Dispatcher.Invoke(() =>
+                    {
+                        task.GoogleCalendarId = calId;
+                        task.GoogleSyncedAt = DateTime.Now;
+                    });
+                    continue;
+                }
+                if (resp.StatusCode is not (HttpStatusCode.NotFound or HttpStatusCode.Gone))
+                    throw new InvalidOperationException($"更新 Google 事件失敗：{(int)resp.StatusCode}");
+            }
+
+            // 建立新事件
+            var postUrl = $"{CalendarBase}/calendars/{Uri.EscapeDataString(calId)}/events";
+            using var postReq = new HttpRequestMessage(HttpMethod.Post, postUrl)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            };
+            postReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            using var postResp = await Http.SendAsync(postReq, ct);
+            var postJson = await postResp.Content.ReadAsStringAsync(ct);
+            if (!postResp.IsSuccessStatusCode)
+                throw new InvalidOperationException($"建立 Google 事件失敗：{(int)postResp.StatusCode} {ExtractError(postJson)}");
+
+            using var doc = JsonDocument.Parse(postJson);
+            var newId = doc.RootElement.GetProperty("id").GetString();
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                task.GoogleEventId = newId;
+                task.GoogleCalendarId = calId;
+                task.GoogleSyncedAt = DateTime.Now;
+            });
+        }
+    }
+
+    static object BuildTaskEventPayload(TodoTask task, DateTime due)
+    {
+        var startDate = due.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var endDate = due.Date.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var summary = task.IsDone ? $"✓ {task.Title}" : task.Title;
+        var descParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(task.Note))
+            descParts.Add(task.Note.Trim());
+        if (task.Steps.Count > 0)
+        {
+            descParts.Add("子任務：");
+            foreach (var s in task.Steps)
+                descParts.Add($"{(s.Done ? "[x]" : "[ ]")} {s.Name}");
+        }
+        descParts.Add("— 由 DeskHub 待辦同步");
+
+        return new
+        {
+            summary,
+            description = string.Join("\n", descParts),
+            start = new { date = startDate },
+            end = new { date = endDate },
+            extendedProperties = new
+            {
+                @private = new Dictionary<string, string> { ["deskhubTaskId"] = task.Id }
+            }
+        };
+    }
+
+    static async Task DeleteRemoteEventAsync(string access, string calId, string eventId, CancellationToken ct)
+    {
+        var url = $"{CalendarBase}/calendars/{Uri.EscapeDataString(calId)}/events/{Uri.EscapeDataString(eventId)}";
+        using var req = new HttpRequestMessage(HttpMethod.Delete, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        using var resp = await Http.SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode && resp.StatusCode is not (HttpStatusCode.NotFound or HttpStatusCode.Gone))
+            throw new InvalidOperationException($"刪除 Google 事件失敗：{(int)resp.StatusCode}");
+    }
+
+    static async Task PullEventsAsync(string access, DateTime from, DateTime to, CancellationToken ct)
+    {
+        var calendars = await GetCalendarsAsync(ct);
+        var colorMap = calendars.ToDictionary(c => c.Id, c => c.ColorHex, StringComparer.Ordinal);
+
+        if (Settings.Current.GoogleVisibleCalendarIds.Count == 0 && calendars.Count > 0)
+        {
+            foreach (var c in calendars.Where(c => c.Selected || c.Primary))
+                Settings.Current.GoogleVisibleCalendarIds.Add(c.Id);
+            Settings.Current.Save();
+        }
+
+        var targetIds = Settings.Current.GoogleVisibleCalendarIds.Count > 0
+            ? Settings.Current.GoogleVisibleCalendarIds.ToList()
+            : [string.IsNullOrWhiteSpace(Settings.Current.GoogleCalendarId) ? "primary" : Settings.Current.GoogleCalendarId];
+
+        var timeMin = Uri.EscapeDataString(new DateTimeOffset(from.Date).ToString("o", CultureInfo.InvariantCulture));
+        var timeMax = Uri.EscapeDataString(new DateTimeOffset(to.Date.AddDays(1)).ToString("o", CultureInfo.InvariantCulture));
+
+        var results = await Task.WhenAll(targetIds.Select(calId =>
+            PullCalendarEventsAsync(access, calId, colorMap.GetValueOrDefault(calId, ""), timeMin, timeMax, ct)));
+
+        var parsed = results.SelectMany(x => x).OrderBy(e => e.Start).ToList();
+
+        Application.Current?.Dispatcher.Invoke(() =>
+        {
+            Hub.GoogleEvents.Clear();
+            Hub.GoogleEvents.AddRange(parsed);
+        });
+    }
+
+    static async Task<List<GoogleEvent>> PullCalendarEventsAsync(
+        string access, string calId, string colorHex, string timeMin, string timeMax, CancellationToken ct)
+    {
+        var list = new List<GoogleEvent>();
+        var url = $"{CalendarBase}/calendars/{Uri.EscapeDataString(calId)}/events" +
+                  $"?timeMin={timeMin}&timeMax={timeMax}&singleEvents=true&orderBy=startTime&maxResults=250";
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        using var resp = await Http.SendAsync(req, ct);
+        var json = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            if (resp.StatusCode == HttpStatusCode.NotFound) return list;
+            throw new InvalidOperationException($"讀取 Google 日曆 ({calId}) 失敗：{(int)resp.StatusCode} {ExtractError(json)}");
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("items", out var items)) return list;
+
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.TryGetProperty("status", out var st) && st.GetString() == "cancelled")
+                continue;
+            if (!item.TryGetProperty("start", out var startEl) || !item.TryGetProperty("end", out var endEl))
+                continue;
+
+            var ev = new GoogleEvent
+            {
+                Id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "",
+                CalendarId = calId,
+                ColorHex = colorHex,
+                Title = item.TryGetProperty("summary", out var sumEl) ? sumEl.GetString() ?? "(無標題)" : "(無標題)",
+                Description = item.TryGetProperty("description", out var descEl) ? descEl.GetString() ?? "" : "",
+                HtmlLink = item.TryGetProperty("htmlLink", out var linkEl) ? linkEl.GetString() ?? "" : "",
+            };
+
+            if (item.TryGetProperty("extendedProperties", out var ext) &&
+                ext.TryGetProperty("private", out var priv) &&
+                priv.TryGetProperty("deskhubTaskId", out var taskIdEl))
+            {
+                ev.DeskHubTaskId = taskIdEl.GetString();
+            }
+
+            if (startEl.TryGetProperty("date", out var sDate) && endEl.TryGetProperty("date", out var eDate))
+            {
+                ev.IsAllDay = true;
+                ev.Start = DateTime.Parse(sDate.GetString()!, CultureInfo.InvariantCulture);
+                ev.End = DateTime.Parse(eDate.GetString()!, CultureInfo.InvariantCulture);
+            }
+            else if (startEl.TryGetProperty("dateTime", out var sDt) && endEl.TryGetProperty("dateTime", out var eDt))
+            {
+                ev.IsAllDay = false;
+                ev.Start = DateTimeOffset.Parse(sDt.GetString()!, CultureInfo.InvariantCulture).LocalDateTime;
+                ev.End = DateTimeOffset.Parse(eDt.GetString()!, CultureInfo.InvariantCulture).LocalDateTime;
+            }
+            else continue;
+
+            list.Add(ev);
+        }
+        return list;
+    }
+
+    static async Task<string?> EnsureAccessTokenAsync(CancellationToken ct)
+    {
+        if (tokens == null) return null;
+        if (!string.IsNullOrEmpty(tokens.AccessToken) && DateTime.UtcNow < tokens.ExpiresAtUtc)
+            return tokens.AccessToken;
+
+        if (string.IsNullOrEmpty(tokens.RefreshToken))
+        {
+            LastError = "登入憑證已過期，請重新連結 Google 帳號。";
+            return null;
+        }
+
+        var clientId = Settings.Current.GoogleClientId.Trim();
+        var clientSecret = Settings.Current.GoogleClientSecret.Trim();
+        if (string.IsNullOrEmpty(clientId))
+        {
+            LastError = "缺少 Google OAuth Client ID。";
+            return null;
+        }
+
+        var form = new Dictionary<string, string>
+        {
+            ["client_id"] = clientId,
+            ["refresh_token"] = tokens.RefreshToken,
+            ["grant_type"] = "refresh_token",
+        };
+        if (!string.IsNullOrEmpty(clientSecret))
+            form["client_secret"] = clientSecret;
+
+        using var resp = await Http.PostAsync(TokenEndpoint, new FormUrlEncodedContent(form), ct);
+        var json = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            LastError = $"更新憑證失敗：{(int)resp.StatusCode} {ExtractError(json)}";
+            return null;
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        tokens.AccessToken = root.GetProperty("access_token").GetString() ?? "";
+        var expiresIn = root.TryGetProperty("expires_in", out var exp) ? exp.GetInt32() : 3600;
+        tokens.ExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(60, expiresIn - 60));
+        SaveTokens(tokens);
+        return tokens.AccessToken;
+    }
+
+    static async Task<string?> WaitForOAuthCodeAsync(TcpListener listener, string expectedState, CancellationToken ct)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromMinutes(3));
+
+        using var client = await listener.AcceptTcpClientAsync(timeoutCts.Token);
+        await using var stream = client.GetStream();
+        using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+
+        var requestLine = await reader.ReadLineAsync(timeoutCts.Token);
+        if (string.IsNullOrEmpty(requestLine)) return null;
+
+        // 消耗 HTTP 標頭
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(timeoutCts.Token);
+            if (string.IsNullOrEmpty(line)) break;
+        }
+
+        var parts = requestLine.Split(' ');
+        var target = parts.Length >= 2 ? parts[1] : "/";
+        var query = target.Contains('?') ? target[(target.IndexOf('?') + 1)..] : "";
+        var parameters = ParseQuery(query);
+
+        var ok = parameters.TryGetValue("state", out var st) && st == expectedState
+                 && parameters.TryGetValue("code", out var code) && !string.IsNullOrEmpty(code);
+
+        var html = ok
+            ? "<!doctype html><html><meta charset='utf-8'><body style='font-family:sans-serif;text-align:center;padding:48px'><h2>授權成功</h2><p>DeskHub 已連結您的 Google 日曆，現在可以關閉此分頁。</p></body></html>"
+            : "<!doctype html><html><meta charset='utf-8'><body style='font-family:sans-serif;text-align:center;padding:48px'><h2>授權未完成</h2><p>請關閉此分頁並回到 DeskHub 重試。</p></body></html>";
+
+        var bodyBytes = Encoding.UTF8.GetBytes(html);
+        var header = $"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {bodyBytes.Length}\r\nConnection: close\r\n\r\n";
+        var headerBytes = Encoding.ASCII.GetBytes(header);
+        await stream.WriteAsync(headerBytes, timeoutCts.Token);
+        await stream.WriteAsync(bodyBytes, timeoutCts.Token);
+        await stream.FlushAsync(timeoutCts.Token);
+
+        return ok ? parameters["code"] : null;
+    }
+
+    static Dictionary<string, string> ParseQuery(string query)
+    {
+        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var idx = pair.IndexOf('=');
+            if (idx <= 0) continue;
+            var k = Uri.UnescapeDataString(pair[..idx].Replace('+', ' '));
+            var v = Uri.UnescapeDataString(pair[(idx + 1)..].Replace('+', ' '));
+            dict[k] = v;
+        }
+        return dict;
+    }
+
+    static string ExtractError(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("error_description", out var desc))
+                return desc.GetString() ?? "";
+            if (doc.RootElement.TryGetProperty("error", out var err))
+            {
+                if (err.ValueKind == JsonValueKind.String) return err.GetString() ?? "";
+                if (err.TryGetProperty("message", out var msg)) return msg.GetString() ?? "";
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    static string Base64Url(byte[] bytes) =>
+        Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    static void SetSyncing(bool syncing)
+    {
+        IsSyncing = syncing;
+        NotifyStateChanged();
+    }
+
+    static void NotifyStateChanged()
+    {
+        Application.Current?.Dispatcher.BeginInvoke(() => StateChanged?.Invoke());
+    }
+
+    #region Windows DPAPI Token Persistence
+
+    static void SaveTokens(TokenData data)
+    {
+        Directory.CreateDirectory(Settings.Dir);
+        var plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(data));
+        var cipher = Protect(plain);
+        File.WriteAllBytes(TokenPath, cipher);
+    }
+
+    static TokenData? LoadTokens()
+    {
+        try
+        {
+            if (!File.Exists(TokenPath)) return null;
+            var cipher = File.ReadAllBytes(TokenPath);
+            var plain = Unprotect(cipher);
+            return JsonSerializer.Deserialize<TokenData>(Encoding.UTF8.GetString(plain));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct DataBlob { public int cbData; public nint pbData; }
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CryptProtectData(ref DataBlob pDataIn, string? szDataDescr, nint pOptionalEntropy,
+        nint pvReserved, nint pPromptStruct, int dwFlags, out DataBlob pDataOut);
+
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CryptUnprotectData(ref DataBlob pDataIn, nint ppszDataDescr, nint pOptionalEntropy,
+        nint pvReserved, nint pPromptStruct, int dwFlags, out DataBlob pDataOut);
+
+    [DllImport("kernel32.dll")]
+    static extern nint LocalFree(nint hMem);
+
+    static byte[] Protect(byte[] data)
+    {
+        var inBlob = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
+        Marshal.Copy(data, 0, inBlob.pbData, data.Length);
+        var outBlob = new DataBlob();
+        try
+        {
+            if (!CryptProtectData(ref inBlob, "DeskHub.GoogleAuth", 0, 0, 0, 0, out outBlob))
+                throw new InvalidOperationException("DPAPI 加密失敗");
+            var result = new byte[outBlob.cbData];
+            Marshal.Copy(outBlob.pbData, result, 0, outBlob.cbData);
+            return result;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(inBlob.pbData);
+            if (outBlob.pbData != 0) LocalFree(outBlob.pbData);
+        }
+    }
+
+    static byte[] Unprotect(byte[] data)
+    {
+        var inBlob = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
+        Marshal.Copy(data, 0, inBlob.pbData, data.Length);
+        var outBlob = new DataBlob();
+        try
+        {
+            if (!CryptUnprotectData(ref inBlob, 0, 0, 0, 0, 0, out outBlob))
+                throw new InvalidOperationException("DPAPI 解密失敗");
+            var result = new byte[outBlob.cbData];
+            Marshal.Copy(outBlob.pbData, result, 0, outBlob.cbData);
+            return result;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(inBlob.pbData);
+            if (outBlob.pbData != 0) LocalFree(outBlob.pbData);
+        }
+    }
+
+    #endregion
+}

@@ -2,6 +2,8 @@
 
 獨立 app，不改 KuroCat；靈動島用 Islet 的修改版（Atoll 已棄用）。不寫手機 app、不架伺服器。
 
+> 2026-12-07：同步暫停。代辦先存本機 `todo.json`，下面「登入」「代辦」與第 0 步等恢復同步時再用。Microsoft 版實作在 commit fabd23e。
+
 ```
 Samsung 提醒事項 ── Microsoft To Do ──Graph API──┐
 Samsung 行事曆   ── Google 日曆     ──API────────┤ DeskHub ─┬─ 狀態檔 ──> KuroCat

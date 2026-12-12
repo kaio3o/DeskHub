@@ -1,5 +1,6 @@
 bin/
 obj/
+publish/
 .vs/
 *.user
 # 登入資料絕不進版控

@@ -1,0 +1,258 @@
+<Window x:Class="DeskHub.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="系統設定 — DeskHub" Width="460" SizeToContent="Height" ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen" Background="{DynamicResource DialogPanel}">
+  <StackPanel Margin="20">
+    <!-- 標頭 -->
+    <DockPanel Margin="0,0,0,12">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Path Width="18" Height="18" Stretch="Uniform" Fill="{DynamicResource Accent}" Margin="0,0,8,0"
+              Data="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/>
+        <TextBlock Text="系統設定與客製化" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"/>
+      </StackPanel>
+    </DockPanel>
+
+    <!-- 分頁膠囊切換列 -->
+    <Border Background="{DynamicResource PillContainer}" BorderBrush="{DynamicResource OutlineVariant}"
+            BorderThickness="{DynamicResource ControlBorderThickness}" CornerRadius="{DynamicResource PillCornerRadius}"
+            Padding="3" Margin="0,0,0,12">
+      <UniformGrid Rows="1">
+        <Button x:Name="Tab0" Content="外觀" Tag="0" Click="TabClick" MinHeight="28" Margin="0" BorderThickness="0" FontSize="12.5">
+          <Button.Resources>
+            <Style TargetType="Border"><Setter Property="CornerRadius" Value="{DynamicResource SubPillCornerRadius}"/></Style>
+          </Button.Resources>
+        </Button>
+        <Button x:Name="Tab1" Content="排版與月曆" Tag="1" Click="TabClick" MinHeight="28" Margin="2,0,0,0" BorderThickness="0" FontSize="12.5">
+          <Button.Resources>
+            <Style TargetType="Border"><Setter Property="CornerRadius" Value="{DynamicResource SubPillCornerRadius}"/></Style>
+          </Button.Resources>
+        </Button>
+        <Button x:Name="Tab2" Content="每日與待辦" Tag="2" Click="TabClick" MinHeight="28" Margin="2,0,0,0" BorderThickness="0" FontSize="12.5">
+          <Button.Resources>
+            <Style TargetType="Border"><Setter Property="CornerRadius" Value="{DynamicResource SubPillCornerRadius}"/></Style>
+          </Button.Resources>
+        </Button>
+        <Button x:Name="Tab3" Content="Google 日曆" Tag="3" Click="TabClick" MinHeight="28" Margin="2,0,0,0" BorderThickness="0" FontSize="12.5">
+          <Button.Resources>
+            <Style TargetType="Border"><Setter Property="CornerRadius" Value="{DynamicResource SubPillCornerRadius}"/></Style>
+          </Button.Resources>
+        </Button>
+        <Button x:Name="Tab4" Content="系統" Tag="4" Click="TabClick" MinHeight="28" Margin="2,0,0,0" BorderThickness="0" FontSize="12.5">
+          <Button.Resources>
+            <Style TargetType="Border"><Setter Property="CornerRadius" Value="{DynamicResource SubPillCornerRadius}"/></Style>
+          </Button.Resources>
+        </Button>
+      </UniformGrid>
+    </Border>
+
+    <!-- 分頁 0：外觀與風格 -->
+    <StackPanel x:Name="Page0">
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12">
+        <StackPanel>
+          <TextBlock Text="主題與通透度" FontWeight="SemiBold" FontSize="13.5"/>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="主題風格" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <ComboBox x:Name="ThemeBox" SelectionChanged="ThemeChanged" AutomationProperties.Name="主題"/>
+          </DockPanel>
+          <UniformGrid Columns="3" Margin="0,10,0,0">
+            <Button x:Name="PresetSoftBtn" Content="柔和霧面" Tag="0.90" Click="PresetOpacityClick" Margin="0,0,6,0" FontSize="12"/>
+            <Button x:Name="PresetStdBtn" Content="標準液態" Tag="0.72" Click="PresetOpacityClick" Margin="0,0,6,0" FontSize="12"/>
+            <Button x:Name="PresetClearBtn" Content="高透光感" Tag="0.50" Click="PresetOpacityClick" Margin="0" FontSize="12"/>
+          </UniformGrid>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="不透明度" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <TextBlock x:Name="OpacityPercent" DockPanel.Dock="Right" Width="40" TextAlignment="Right"
+                       VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontWeight="SemiBold"/>
+            <Slider x:Name="OpacitySlider" Minimum="0.4" Maximum="1" SmallChange="0.05" LargeChange="0.1"
+                    VerticalAlignment="Center" ValueChanged="OpacityChanged" AutomationProperties.Name="不透明度"/>
+          </DockPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12" Margin="0,10,0,0">
+        <StackPanel>
+          <TextBlock Text="形狀與字體" FontWeight="SemiBold" FontSize="13.5"/>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="圓角形狀" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <ComboBox x:Name="CornerBox" SelectionChanged="CornerChanged" AutomationProperties.Name="圓角形狀">
+              <ComboBoxItem Content="跟隨主題"/>
+              <ComboBoxItem Content="直角"/>
+              <ComboBoxItem Content="微圓"/>
+              <ComboBoxItem Content="圓潤"/>
+            </ComboBox>
+          </DockPanel>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="文字大小" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <ComboBox x:Name="FontScaleBox" SelectionChanged="FontScaleChanged" AutomationProperties.Name="文字大小">
+              <ComboBoxItem Content="精簡 (90%)" Tag="0.9"/>
+              <ComboBoxItem Content="標準 (100%)" Tag="1.0"/>
+              <ComboBoxItem Content="放大 (115%)" Tag="1.15"/>
+              <ComboBoxItem Content="特大 (130%)" Tag="1.3"/>
+            </ComboBox>
+          </DockPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
+    <!-- 分頁 1：排版與月曆 -->
+    <StackPanel x:Name="Page1" Visibility="Collapsed">
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12">
+        <StackPanel>
+          <TextBlock Text="顯示小工具" FontWeight="SemiBold" FontSize="13.5" Margin="0,0,0,4"/>
+          <StackPanel x:Name="ShowList"/>
+        </StackPanel>
+      </Border>
+
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12" Margin="0,10,0,0">
+        <StackPanel>
+          <TextBlock Text="位置與月曆設定" FontWeight="SemiBold" FontSize="13.5"/>
+          <CheckBox x:Name="AdjustBox" Content="解鎖位置（可拖曳標題列、拉右下角縮放）" Click="AdjustClick" Margin="0,8,0,0"/>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="每週起始日" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <ComboBox x:Name="FirstDayBox" SelectionChanged="FirstDayChanged" AutomationProperties.Name="每週起始日">
+              <ComboBoxItem Content="依系統文化設定"/>
+              <ComboBoxItem Content="週一為一週開始"/>
+              <ComboBoxItem Content="週日為一週開始"/>
+            </ComboBox>
+          </DockPanel>
+          <Button Content="還原預設排列" Click="ResetClick" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
+    <!-- 分頁 2：每日與待辦 -->
+    <StackPanel x:Name="Page2" Visibility="Collapsed">
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12">
+        <StackPanel>
+          <DockPanel>
+            <Button DockPanel.Dock="Right" Content="自訂紀錄項目..." Click="OpenDailyConfigClick" MinHeight="26" Padding="10,2" Margin="0"/>
+            <TextBlock Text="每日紀錄與提醒" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+          </DockPanel>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="喝水目標" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <ComboBox x:Name="GoalBox" SelectionChanged="GoalChanged" AutomationProperties.Name="喝水目標毫升"/>
+          </DockPanel>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="定時提醒" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <Button DockPanel.Dock="Right" Content="測試" Click="TestReminderClick" MinHeight="28" Padding="10,2" Margin="6,0,0,0"/>
+            <ComboBox x:Name="ReminderBox" SelectionChanged="ReminderChanged" AutomationProperties.Name="定時喝水提醒">
+              <ComboBoxItem Content="關閉" Tag="0"/>
+              <ComboBoxItem Content="每 30 分鐘" Tag="30"/>
+              <ComboBoxItem Content="每 60 分鐘" Tag="60"/>
+              <ComboBoxItem Content="每 90 分鐘" Tag="90"/>
+              <ComboBoxItem Content="每 120 分鐘" Tag="120"/>
+            </ComboBox>
+          </DockPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12" Margin="0,10,0,0">
+        <StackPanel>
+          <TextBlock Text="待辦行為" FontWeight="SemiBold" FontSize="13.5"/>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="已完成上限" Width="76" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <ComboBox x:Name="DoneLimitBox" SelectionChanged="DoneLimitChanged" AutomationProperties.Name="已完成顯示上限">
+              <ComboBoxItem Content="最近 10 筆" Tag="10"/>
+              <ComboBoxItem Content="最近 20 筆" Tag="20"/>
+              <ComboBoxItem Content="最近 50 筆" Tag="50"/>
+              <ComboBoxItem Content="顯示全部" Tag="0"/>
+            </ComboBox>
+          </DockPanel>
+          <CheckBox x:Name="ConfirmDeleteBox" Content="刪除待辦事項前顯示確認視窗" Click="ConfirmDeleteClick" Margin="0,10,0,0"/>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
+    <!-- 分頁 3：Google 日曆串接 -->
+    <StackPanel x:Name="Page3" Visibility="Collapsed">
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12">
+        <StackPanel>
+          <DockPanel>
+            <Button x:Name="GoogleSyncNowBtn" DockPanel.Dock="Right" Content="立即同步" Click="GoogleSyncNowClick"
+                    MinHeight="26" Padding="10,2" Margin="6,0,0,0"/>
+            <Button x:Name="GoogleConnectBtn" DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}"
+                    Content="連結帳號" Click="GoogleConnectClick" MinHeight="26" Padding="10,2" Margin="0"/>
+            <TextBlock Text="Google 帳號授權" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+          </DockPanel>
+          <TextBlock x:Name="GoogleStatusText" Text="尚未連結 Google 帳號" Foreground="{DynamicResource Subtle}"
+                     FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap"/>
+
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="Client ID" Width="82" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>
+            <TextBox x:Name="GoogleClientIdBox" MinHeight="32" Padding="8,6"
+                     Tag="Google Cloud Desktop OAuth Client ID"
+                     TextChanged="GoogleCredChanged" AutomationProperties.Name="Google Client ID"/>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0">
+            <TextBlock Text="Client Secret" Width="82" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>
+            <TextBox x:Name="GoogleClientSecretBox" MinHeight="32" Padding="8,6"
+                     Tag="選填（若 OAuth 用戶端有提供）"
+                     TextChanged="GoogleCredChanged" AutomationProperties.Name="Google Client Secret"/>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0" LastChildFill="False">
+            <Button DockPanel.Dock="Right" Content="匯入憑證 JSON..." Click="ImportGoogleJsonClick"
+                    MinHeight="26" Padding="10,2" Margin="0" ToolTip="匯入從 Google Cloud 下載的 client_secret_*.json"/>
+          </DockPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12" Margin="0,10,0,0">
+        <StackPanel>
+          <TextBlock Text="同步選項" FontWeight="SemiBold" FontSize="13.5"/>
+          <DockPanel Margin="0,10,0,0">
+            <TextBlock Text="待辦同步" Width="82" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+            <ComboBox x:Name="GoogleCalendarBox" DisplayMemberPath="Summary" SelectedValuePath="Id"
+                      SelectionChanged="GoogleCalendarChanged" AutomationProperties.Name="選擇待辦同步日曆"/>
+          </DockPanel>
+          <CheckBox x:Name="GoogleSyncTodoBox" Content="待辦有到期日時自動同步至 Google 日曆"
+                    Click="GoogleOptionClick" Margin="0,10,0,0"/>
+          <CheckBox x:Name="GoogleShowEventsBox" Content="在月曆 / 週曆顯示以下 Google 日曆行程："
+                    Click="GoogleOptionClick" Margin="0,8,0,0"/>
+          <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto" Margin="22,6,0,0">
+            <StackPanel x:Name="GoogleVisibleList"/>
+          </ScrollViewer>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
+    <!-- 分頁 4：系統與資料 -->
+    <StackPanel x:Name="Page4" Visibility="Collapsed">
+      <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+              BorderThickness="{DynamicResource CardBorderThickness}" CornerRadius="{DynamicResource CardCornerRadius}"
+              Effect="{DynamicResource CardShadow}" Padding="14,12">
+        <StackPanel>
+          <TextBlock Text="啟動與資料管理" FontWeight="SemiBold" FontSize="13.5"/>
+          <CheckBox x:Name="StartupBox" Content="Windows 開機時自動啟動 DeskHub" Click="StartupClick" Margin="0,10,0,0"/>
+          <DockPanel Margin="0,12,0,0" LastChildFill="False">
+            <TextBlock Text="資料存於本機 JSON 檔案" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>
+            <Button DockPanel.Dock="Right" Content="開啟資料夾" Click="OpenFolderClick" MinHeight="28" Padding="10,2"/>
+          </DockPanel>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
+    <TextBlock x:Name="Message" TextWrapping="Wrap" Foreground="{DynamicResource Error}" Margin="0,8,0,0"/>
+
+    <DockPanel Margin="0,14,0,0" LastChildFill="False">
+      <Button DockPanel.Dock="Left" Style="{StaticResource DangerButton}" Content="結束 DeskHub" Click="QuitClick" Margin="0"/>
+      <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="完成" IsCancel="True" Click="CloseClick" MinWidth="80"/>
+    </DockPanel>
+  </StackPanel>
+</Window>

@@ -1,6 +1,6 @@
 # DeskHub
 
-貼在桌面上的代辦看板，資料來自 Microsoft To Do。設計見 [ARCHITECTURE.md](ARCHITECTURE.md)。
+貼在桌面上的小工具組：每日（喝水、飲料）、待辦、細項、月／週曆。目前是純本機版，不需登入、不連網。設計見 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 執行
 
@@ -8,21 +8,16 @@
 dotnet run -c Release --project E:\PngTuber\DeskHub
 ```
 
-拖曳標題列移動，右下角調整大小，`✕` 結束。
+- 待辦：按「＋ 新增待辦」開彈窗；**拖曳卡片**到別欄改狀態；勾方框直接完成；點卡片才會出現「細項」面板（`✕` 收起），可編輯標題、日期、子任務、備註。
+- 月／週曆：有日期的待辦會顯示在當天；把卡片拖到某一天就設定日期。
+- 每日：喝水和飲料計數，換日自動從 0 開始，歷史保留。
 
-## 註冊 Microsoft 應用程式（只做一次）
+任一小工具標題列的 `⚙` 開啟設定：顯示哪些、位置鎖定、還原排列、深色／淺色、透明度、喝水目標、開機啟動。
+位置預設鎖定；在設定勾「調整位置」後才能拖曳標題列、拉右下角，取消勾選即固定。「待辦」的 `✕` 或設定裡的按鈕結束全部。
 
-1. 到 <https://entra.microsoft.com> → 應用程式註冊 → 新增註冊。
-2. 名稱填 `DeskHub`；支援的帳戶類型選「任何組織目錄中的帳戶和個人 Microsoft 帳戶」。
-3. 重新導向 URI：平台選「公用用戶端/原生」，值填 `http://localhost`。
-4. 註冊後複製「應用程式 (用戶端) 識別碼」，貼進 DeskHub，按「登入 Microsoft」。
+## 資料
 
-不需要建立用戶端密碼。登入時同意讀寫代辦（`Tasks.ReadWrite`）。
-如果個人帳戶被告知不能在目錄外註冊應用程式，需要先建立一個免費的 Azure 帳戶取得目錄。
-
-## 本機資料
-
-`%LOCALAPPDATA%\DeskHub\`：`settings.json`（設定）、`msal.cache`（DPAPI 加密的登入資料）。
+`%LOCALAPPDATA%\DeskHub\todo.json`（待辦）、`daily.json`（每日）、`settings.json`（視窗位置）。要備份就複製 `todo.json` 和 `daily.json`。
 
 ## 自我檢查
 

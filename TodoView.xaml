@@ -1,0 +1,270 @@
+<UserControl x:Class="DeskHub.TodoView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
+    <!-- 液態玻璃待辦卡片樣板 -->
+    <DataTemplate x:Key="Card">
+      <Border x:Name="Frame" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardBorder}"
+              CornerRadius="{DynamicResource CardCornerRadius}" Padding="11,9" Margin="0,0,3,8"
+              BorderThickness="{DynamicResource CardBorderThickness}" Effect="{DynamicResource CardShadow}"
+              Focusable="True" Cursor="Hand"
+              AutomationProperties.Name="{Binding Title}"
+              MouseLeftButtonDown="CardDown" MouseMove="CardMove" MouseLeftButtonUp="CardUp" KeyDown="CardKey">
+        <DockPanel>
+          <DockPanel.ContextMenu>
+            <ContextMenu>
+              <MenuItem Header="移至待處理" Tag="0" Click="ContextMoveClick"/>
+              <MenuItem Header="移至進行中" Tag="1" Click="ContextMoveClick"/>
+              <MenuItem Header="移至已完成" Tag="2" Click="ContextMoveClick"/>
+              <Separator/>
+              <MenuItem Header="到期日設為今天" Tag="today" Click="ContextDueClick"/>
+              <MenuItem Header="到期日設為明天" Tag="tomorrow" Click="ContextDueClick"/>
+              <MenuItem Header="清除到期日" Tag="clear" Click="ContextDueClick"/>
+              <Separator/>
+              <MenuItem Header="刪除待辦" Click="ContextDeleteClick"/>
+            </ContextMenu>
+          </DockPanel.ContextMenu>
+          <CheckBox DockPanel.Dock="Left" Margin="0,1,9,0" VerticalAlignment="Top" Click="DoneClick"
+                    IsChecked="{Binding IsDone, Mode=OneWay}" AutomationProperties.Name="完成"/>
+          <StackPanel>
+            <DockPanel>
+              <Path DockPanel.Dock="Right" Width="11" Height="11" Stretch="Uniform" Fill="{DynamicResource Subtle}"
+                    Opacity="0.45" Margin="6,2,0,0" VerticalAlignment="Top"
+                    Data="M9,3H11V5H9V3M13,3H15V5H13V3M9,7H11V9H9V7M13,7H15V9H13V7M9,11H11V13H9V11M13,11H15V13H13V11M9,15H11V17H9V15M13,15H15V17H13V15M9,19H11V21H9V19M13,19H15V21H13V19Z"/>
+              <TextBlock x:Name="TitleTxt" Text="{Binding Title}" TextWrapping="Wrap" FontSize="13.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource Text}"/>
+            </DockPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,5,0,0" x:Name="MetaRow">
+              <Border x:Name="DueBadge" Visibility="{Binding HasDue, Converter={StaticResource BoolToVis}}"
+                      Background="{DynamicResource PillContainer}" CornerRadius="{DynamicResource SubPillCornerRadius}" Padding="7,2" Margin="0,0,6,0">
+                <TextBlock x:Name="DueTxt" Text="{Binding DueLabel}" FontSize="11" Foreground="{DynamicResource Subtle}"/>
+              </Border>
+              <Border Visibility="{Binding HasSteps, Converter={StaticResource BoolToVis}}"
+                      Background="{DynamicResource AccentSoft}" CornerRadius="{DynamicResource SubPillCornerRadius}" Padding="7,2">
+                <TextBlock Text="{Binding StepsLabel, StringFormat='{}{0} 細項'}" FontSize="11" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Accent}"/>
+              </Border>
+            </StackPanel>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+      <DataTemplate.Triggers>
+        <Trigger SourceName="Frame" Property="IsMouseOver" Value="True">
+          <Setter TargetName="Frame" Property="Background" Value="{DynamicResource CardHover}"/>
+        </Trigger>
+        <DataTrigger Binding="{Binding IsDone}" Value="True">
+          <Setter TargetName="TitleTxt" Property="TextDecorations" Value="Strikethrough"/>
+          <Setter TargetName="TitleTxt" Property="Foreground" Value="{DynamicResource Subtle}"/>
+          <Setter TargetName="TitleTxt" Property="Opacity" Value="0.72"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding IsOverdue}" Value="True">
+          <Setter TargetName="DueBadge" Property="Background" Value="{DynamicResource ErrorSoft}"/>
+          <Setter TargetName="DueTxt" Property="Foreground" Value="{DynamicResource Error}"/>
+          <Setter TargetName="DueTxt" Property="FontWeight" Value="SemiBold"/>
+        </DataTrigger>
+        <DataTrigger Binding="{Binding IsDueToday}" Value="True">
+          <Setter TargetName="DueTxt" Property="Foreground" Value="{DynamicResource Warning}"/>
+          <Setter TargetName="DueTxt" Property="FontWeight" Value="SemiBold"/>
+        </DataTrigger>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding HasDue}" Value="False"/>
+            <Condition Binding="{Binding HasSteps}" Value="False"/>
+          </MultiDataTrigger.Conditions>
+          <Setter TargetName="MetaRow" Property="Visibility" Value="Collapsed"/>
+        </MultiDataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <Style x:Key="Column" TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource ColumnBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ColumnBorder}"/>
+      <Setter Property="BorderThickness" Value="{DynamicResource CardBorderThickness}"/>
+      <Setter Property="CornerRadius" Value="{DynamicResource CardCornerRadius}"/>
+      <Setter Property="Padding" Value="10"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="AllowDrop" Value="True"/>
+    </Style>
+  </UserControl.Resources>
+
+  <DockPanel SizeChanged="OnViewSizeChanged">
+    <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="{DynamicResource Error}" Margin="0,4,16,0"/>
+
+    <!-- 頂部標頭：待辦總覽 + 檢視模式膠囊切換 -->
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+        <Border x:Name="RatioBorder" Background="{DynamicResource AccentSoft}" CornerRadius="{DynamicResource SubPillCornerRadius}" Padding="8,3" Margin="0,0,8,0" VerticalAlignment="Center">
+          <TextBlock x:Name="RatioBadge" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource Accent}"/>
+        </Border>
+
+        <!-- 清單 / 看板 膠囊切換器 -->
+        <Border Background="{DynamicResource PillContainer}" BorderBrush="{DynamicResource OutlineVariant}"
+                BorderThickness="{DynamicResource ControlBorderThickness}" CornerRadius="{DynamicResource PillCornerRadius}" Padding="3">
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="ListModeBtn" Click="ListModeClick" MinWidth="54" MinHeight="24"
+                    Padding="9,2" Margin="0" BorderThickness="0" FontSize="12"
+                    AutomationProperties.Name="切換為清單模式">
+              <Button.Resources>
+                <Style TargetType="Border">
+                  <Setter Property="CornerRadius" Value="{DynamicResource SubPillCornerRadius}"/>
+                </Style>
+              </Button.Resources>
+              <StackPanel Orientation="Horizontal">
+                <Path Width="12" Height="12" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                      Margin="0,0,4,0" Data="M3,4H21V6H3V4M3,11H21V13H3V11M3,18H21V20H3V18Z"/>
+                <TextBlock Text="清單"/>
+              </StackPanel>
+            </Button>
+            <Button x:Name="KanbanModeBtn" Click="KanbanModeClick" MinWidth="54" MinHeight="24"
+                    Padding="9,2" Margin="2,0,0,0" BorderThickness="0" FontSize="12"
+                    AutomationProperties.Name="切換為看板模式">
+              <Button.Resources>
+                <Style TargetType="Border">
+                  <Setter Property="CornerRadius" Value="{DynamicResource SubPillCornerRadius}"/>
+                </Style>
+              </Button.Resources>
+              <StackPanel Orientation="Horizontal">
+                <Path Width="12" Height="12" Stretch="Uniform" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                      Margin="0,0,4,0" Data="M4,4H8V20H4V4M10,4H14V14H10V4M16,4H20V17H16V4Z"/>
+                <TextBlock Text="看板"/>
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock Text="待辦事項" FontSize="15.5" FontWeight="Bold"/>
+        <TextBlock x:Name="SubtitleText" FontSize="12" Foreground="{DynamicResource Subtle}" Margin="0,1,0,0" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+    </DockPanel>
+
+    <!-- 頂部快速新增 / 搜尋切換列 -->
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Click="AddClick"
+              ToolTip="開啟詳細新增視窗（可設定日期）" Padding="12,6" Margin="6,0,0,0"
+              AutomationProperties.Name="詳細新增待辦">
+        <StackPanel Orientation="Horizontal">
+          <Path Width="12" Height="12" Stretch="Uniform" Fill="{DynamicResource AccentText}" Margin="0,0,5,0"
+                Data="M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z"/>
+          <TextBlock Text="新增" Foreground="{DynamicResource AccentText}" FontWeight="SemiBold"/>
+        </StackPanel>
+      </Button>
+      <Button x:Name="SearchToggleBtn" DockPanel.Dock="Right" Click="SearchToggleClick"
+              ToolTip="搜尋待辦（看板與清單皆適用）" Padding="8,6" Margin="6,0,0,0"
+              AutomationProperties.Name="搜尋待辦切換">
+        <Path Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource Subtle}"
+              Data="M9.5,3A6.5,6.5 0 0,1 16,9.5C16,11.11 15.41,12.59 14.44,13.73L14.71,14H15.5L20.5,19L19,20.5L14,15.5V14.71L13.73,14.44C12.59,15.41 11.11,16 9.5,16A6.5,6.5 0 0,1 3,9.5A6.5,6.5 0 0,1 9.5,3M9.5,5C7,5 5,7 5,9.5C5,12 7,14 9.5,14C12,14 14,12 14,9.5C14,7 12,5 9.5,5Z"/>
+      </Button>
+      <TextBox x:Name="QuickAddBox" Tag="快速新增待辦，按 Enter 送出..." KeyDown="QuickAddKey"
+               AutomationProperties.Name="快速新增待辦"/>
+    </DockPanel>
+
+    <!-- 共用關鍵字搜尋列（看板與清單模式通用） -->
+    <DockPanel x:Name="SearchBar" DockPanel.Dock="Top" Margin="0,0,0,8" Visibility="Collapsed">
+      <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Click="ClearSearchClick"
+              ToolTip="清除搜尋" Margin="4,0,0,0" MinWidth="26" MinHeight="26">
+        <Path Width="10" Height="10" Stretch="Uniform" Fill="{DynamicResource Subtle}"
+              Data="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/>
+      </Button>
+      <TextBox x:Name="SearchBox" Tag="搜尋標題或備註..." Padding="9,5"
+               TextChanged="SearchChanged" KeyDown="SearchKey" AutomationProperties.Name="搜尋待辦"/>
+    </DockPanel>
+
+    <!-- 看板模式 (寬視窗三欄並排 / 窄視窗自動垂直堆疊) -->
+    <ScrollViewer x:Name="KanbanScroll" VerticalScrollBarVisibility="Disabled">
+      <UniformGrid x:Name="KanbanBoard" Rows="1" Columns="3">
+        <!-- 待處理 -->
+        <Border x:Name="ColBorder0" Style="{StaticResource Column}" Tag="0"
+                DragEnter="ColumnDragEnter" DragLeave="ColumnDragLeave" DragOver="ColumnDragOver" Drop="ColumnDrop">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="2,0,2,8">
+            <Border DockPanel.Dock="Right" Background="{DynamicResource SurfaceLowest}" CornerRadius="{DynamicResource SubPillCornerRadius}" Padding="7,2">
+              <TextBlock x:Name="Count0" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Subtle}"/>
+            </Border>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse Width="8" Height="8" Fill="{DynamicResource Subtle}" Margin="0,0,6,0"/>
+              <TextBlock Text="待處理" FontWeight="SemiBold" FontSize="13"/>
+            </StackPanel>
+          </DockPanel>
+          <Grid>
+            <TextBlock x:Name="Empty0" Text="尚無待辦" Foreground="{DynamicResource Subtle}" Opacity="0.6"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ItemsControl x:Name="Column0" ItemTemplate="{StaticResource Card}"/>
+            </ScrollViewer>
+          </Grid>
+        </DockPanel>
+      </Border>
+
+        <!-- 進行中 -->
+        <Border x:Name="ColBorder1" Style="{StaticResource Column}" Tag="1"
+                DragEnter="ColumnDragEnter" DragLeave="ColumnDragLeave" DragOver="ColumnDragOver" Drop="ColumnDrop">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="2,0,2,8">
+            <Border DockPanel.Dock="Right" Background="{DynamicResource SurfaceLowest}" CornerRadius="{DynamicResource SubPillCornerRadius}" Padding="7,2">
+              <TextBlock x:Name="Count1" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Accent}"/>
+            </Border>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse Width="8" Height="8" Fill="{DynamicResource Accent}" Margin="0,0,6,0"/>
+              <TextBlock Text="進行中" FontWeight="SemiBold" FontSize="13"/>
+            </StackPanel>
+          </DockPanel>
+          <Grid>
+            <TextBlock x:Name="Empty1" Text="拖曳卡片到此" Foreground="{DynamicResource Subtle}" Opacity="0.6"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ItemsControl x:Name="Column1" ItemTemplate="{StaticResource Card}"/>
+            </ScrollViewer>
+          </Grid>
+        </DockPanel>
+      </Border>
+
+        <!-- 已完成 -->
+        <Border x:Name="ColBorder2" Style="{StaticResource Column}" Tag="2" Margin="0"
+                DragEnter="ColumnDragEnter" DragLeave="ColumnDragLeave" DragOver="ColumnDragOver" Drop="ColumnDrop">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="2,0,2,8">
+            <Border DockPanel.Dock="Right" Background="{DynamicResource SurfaceLowest}" CornerRadius="{DynamicResource SubPillCornerRadius}" Padding="7,2">
+              <TextBlock x:Name="Count2" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource Success}"/>
+            </Border>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse Width="8" Height="8" Fill="{DynamicResource Success}" Margin="0,0,6,0"/>
+              <TextBlock Text="已完成" FontWeight="SemiBold" FontSize="13" ToolTip="顯示最近 20 筆已完成任務"/>
+            </StackPanel>
+          </DockPanel>
+          <Grid>
+            <TextBlock x:Name="Empty2" Text="尚無完成項目" Foreground="{DynamicResource Subtle}" Opacity="0.6"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ItemsControl x:Name="Column2" ItemTemplate="{StaticResource Card}"/>
+            </ScrollViewer>
+          </Grid>
+        </DockPanel>
+        </Border>
+      </UniformGrid>
+    </ScrollViewer>
+
+    <!-- 清單模式 -->
+    <DockPanel x:Name="ListBoard" Visibility="Collapsed">
+      <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+        <Button x:Name="FilterAllBtn" Content="全部" Tag="all" Click="FilterClick" Style="{StaticResource PillButton}"
+                Margin="0,0,5,0" FontSize="12"/>
+        <Button x:Name="FilterDoingBtn" Content="進行中" Tag="doing" Click="FilterClick" Style="{StaticResource PillButton}"
+                Margin="0,0,5,0" FontSize="12"/>
+        <Button x:Name="FilterDoneBtn" Content="已完成" Tag="done" Click="FilterClick" Style="{StaticResource PillButton}"
+                Margin="0" FontSize="12"/>
+      </StackPanel>
+
+      <Grid>
+        <TextBlock x:Name="ListEmpty" Text="沒有符合條件的待辦事項" Foreground="{DynamicResource Subtle}" Opacity="0.65"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <ItemsControl x:Name="ListItems" ItemTemplate="{StaticResource Card}"/>
+        </ScrollViewer>
+      </Grid>
+    </DockPanel>
+  </DockPanel>
+</UserControl>
