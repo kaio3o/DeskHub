@@ -286,6 +286,60 @@ static class GoogleCalendarService
         }
     }
 
+    // The input line's @time: a plain timed event on the calendar todos sync to.
+    public static async Task<(bool Ok, string Message)> CreateEventAsync(string title, DateTime start, DateTime end)
+    {
+        if (!IsConnected) return (false, "要先在設定連結 Google 日曆，才能新增行程。");
+        await SyncLock.WaitAsync();
+        try
+        {
+            var access = await EnsureAccessTokenAsync(default);
+            if (string.IsNullOrEmpty(access)) return (false, "Google 授權失效，請到設定重新連結。");
+            var calId = string.IsNullOrWhiteSpace(Settings.Current.GoogleCalendarId) ? "primary" : Settings.Current.GoogleCalendarId;
+            const string Format = "yyyy-MM-dd'T'HH:mm:sszzz";
+            var payload = new
+            {
+                summary = title,
+                start = new { dateTime = start.ToString(Format, CultureInfo.InvariantCulture) },
+                end = new { dateTime = end.ToString(Format, CultureInfo.InvariantCulture) },
+            };
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{CalendarBase}/calendars/{Uri.EscapeDataString(calId)}/events")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+            };
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            using var resp = await Http.SendAsync(req);
+            var json = await resp.Content.ReadAsStringAsync();
+            if (!resp.IsSuccessStatusCode) return (false, $"新增行程失敗：{(int)resp.StatusCode} {ExtractError(json)}");
+
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var ev = new GoogleEvent
+            {
+                Id = root.GetProperty("id").GetString() ?? "",
+                CalendarId = calId,
+                Title = title,
+                Start = start,
+                End = end,
+                HtmlLink = root.TryGetProperty("htmlLink", out var link) ? link.GetString() ?? "" : "",
+            };
+            Application.Current?.Dispatcher.Invoke(() =>
+            {
+                Hub.GoogleEvents.Add(ev);
+                Hub.Commit(triggerSync: false);
+            });
+            return (true, "");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
+        {
+            return (false, "新增行程失敗：" + ex.Message);
+        }
+        finally
+        {
+            SyncLock.Release();
+        }
+    }
+
     static async Task FlushPendingDeletesAsync(string access, CancellationToken ct)
     {
         List<PendingGoogleDelete> snapshot = [];

@@ -23,26 +23,10 @@ sealed class TrayIcon : IDisposable
             Font = new Font(menu.Font, FontStyle.Bold),
         };
         menu.Items.Add(openSettings);
+        menu.Items.Add(new Forms.ToolStripMenuItem("傳送測試通知", null, (_, _) => app.Dispatcher.Invoke(Reminders.Test)));
         menu.Items.Add(new Forms.ToolStripSeparator());
 
-        var toggles = new List<(string Key, Forms.ToolStripMenuItem Item)>();
-        foreach (var (key, name) in Settings.Optional)
-        {
-            var k = key;
-            var item = new Forms.ToolStripMenuItem($"顯示「{name}」", null, (_, _) =>
-            {
-                var visible = Settings.Current.Hidden.Contains(k);
-                if (!Settings.Current.SetVisible(k, visible)) return;
-                Settings.Current.Save();
-                app.ApplySettings();
-            });
-            toggles.Add((k, item));
-            menu.Items.Add(item);
-        }
-
-        menu.Items.Add(new Forms.ToolStripSeparator());
-
-        var lockItem = new Forms.ToolStripMenuItem("鎖定小工具位置", null, (_, _) =>
+        var lockItem = new Forms.ToolStripMenuItem("鎖定位置", null, (_, _) =>
         {
             Settings.Current.Locked = !Settings.Current.Locked;
             if (Settings.Current.Locked) app.RememberPlacements();
@@ -51,14 +35,12 @@ sealed class TrayIcon : IDisposable
         });
         menu.Items.Add(lockItem);
 
-        menu.Items.Add(new Forms.ToolStripMenuItem("還原預設排列", null, (_, _) => app.ResetPlacements()));
+        menu.Items.Add(new Forms.ToolStripMenuItem("還原預設位置", null, (_, _) => app.ResetPlacements()));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(new Forms.ToolStripMenuItem("結束 DeskHub", null, (_, _) => app.Quit()));
 
         menu.Opening += (_, _) =>
         {
-            foreach (var (k, item) in toggles)
-                item.Checked = !Settings.Current.Hidden.Contains(k);
             lockItem.Checked = Settings.Current.Locked;
         };
 

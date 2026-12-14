@@ -4,7 +4,9 @@ using System.IO;
 using System.Security;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using Microsoft.Win32;
 
 namespace DeskHub;
@@ -14,18 +16,12 @@ public partial class SettingsWindow : Window
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     static SettingsWindow? open;
-    readonly List<(string Key, CheckBox Box)> showBoxes = [];
     readonly bool ready;
-    int currentTab;
 
-    public static void Open() => Open(0);
-
-    public static void Open(int tab)
+    public static void Open()
     {
         open ??= new SettingsWindow();
-        open.SwitchTab(Math.Clamp(tab, 0, 4));
         open.Show();
-        open.WindowState = WindowState.Normal;
         open.Activate();
     }
 
@@ -33,43 +29,8 @@ public partial class SettingsWindow : Window
     {
         InitializeComponent();
         var s = Settings.Current;
-        foreach (var (key, name) in Settings.Optional)
-        {
-            var box = new CheckBox { Content = name, IsChecked = !s.Hidden.Contains(key), Margin = new Thickness(0, 6, 0, 0) };
-            box.Click += (_, _) =>
-            {
-                if (!s.SetVisible(key, box.IsChecked == true))
-                {
-                    box.IsChecked = true;
-                    Message.Text = "至少要留一個小工具，否則打不開設定。";
-                    return;
-                }
-                Changed();
-            };
-            showBoxes.Add((key, box));
-            ShowList.Children.Add(box);
-        }
-
-        // 外觀
-        ThemeBox.ItemsSource = Theme.Names;
-        ThemeBox.SelectedItem = s.ThemeName;
-        OpacitySlider.Value = s.Opacity;
-        OpacityPercent.Text = $"{Math.Round(s.Opacity * 100)}%";
-        UpdatePresetButtons(s.Opacity);
-        SelectComboByContent(CornerBox, s.CornerOverride);
-        SelectComboByTag(FontScaleBox, s.FontScale.ToString("0.##", CultureInfo.InvariantCulture));
-
-        // 排版與月曆
-        AdjustBox.IsChecked = !s.Locked;
-        FirstDayBox.SelectedIndex = Math.Clamp(s.FirstDayMode, 0, 2);
-
-        // 每日與待辦
-        var goals = Enumerable.Range(4, 13).Select(i => i * 250).ToList(); // 1000 – 4000 ml
-        if (!goals.Contains(s.WaterGoalMl)) goals.Add(s.WaterGoalMl);
-        GoalBox.ItemsSource = goals;
-        GoalBox.SelectedItem = s.WaterGoalMl;
-        SelectComboByTag(ReminderBox, s.ReminderMinutes.ToString(CultureInfo.InvariantCulture));
-        SelectComboByTag(DoneLimitBox, s.DoneLimit.ToString(CultureInfo.InvariantCulture));
+        BuildThemeCards();
+        NotifyBox.IsChecked = s.Notify;
         ConfirmDeleteBox.IsChecked = s.ConfirmDelete;
 
         // Google 日曆
@@ -86,208 +47,117 @@ public partial class SettingsWindow : Window
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey))
             StartupBox.IsChecked = run?.GetValue("DeskHub") != null;
 
-        SwitchTab(0);
         Closed += (_, _) =>
         {
             GoogleCalendarService.StateChanged -= OnGoogleStateChanged;
             open = null;
         };
-        SourceInitialized += (_, _) => NativeBackdrop.ApplyTitleBarTheme(this);
-        Activated += (_, _) => SyncFromSettings();
         ready = true;
-    }
-
-    static void SelectComboByContent(ComboBox box, string content)
-    {
-        for (int i = 0; i < box.Items.Count; i++)
-            if (box.Items[i] is ComboBoxItem item && (string)item.Content == content)
-            {
-                box.SelectedIndex = i;
-                return;
-            }
-        box.SelectedIndex = 0;
-    }
-
-    static void SelectComboByTag(ComboBox box, string tag)
-    {
-        for (int i = 0; i < box.Items.Count; i++)
-            if (box.Items[i] is ComboBoxItem item && (string)item.Tag == tag)
-            {
-                box.SelectedIndex = i;
-                return;
-            }
-        box.SelectedIndex = 0;
-    }
-
-    void TabClick(object sender, RoutedEventArgs e)
-    {
-        SwitchTab(int.Parse((string)((FrameworkElement)sender).Tag));
-    }
-
-    void SwitchTab(int index)
-    {
-        currentTab = index;
-        Page0.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Page1.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
-        Page2.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
-        Page3.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
-        Page4.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
-
-        StyleTab(Tab0, index == 0);
-        StyleTab(Tab1, index == 1);
-        StyleTab(Tab2, index == 2);
-        StyleTab(Tab3, index == 3);
-        StyleTab(Tab4, index == 4);
-    }
-
-    static void StyleTab(Button btn, bool active)
-    {
-        if (active)
-            btn.SetResourceReference(Button.BackgroundProperty, "SurfaceLowest");
-        else
-            btn.Background = Brushes.Transparent;
-        btn.SetResourceReference(Button.ForegroundProperty, active ? "Accent" : "Subtle");
-        btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
-    }
-
-    void UpdatePresetButtons(double opacity)
-    {
-        StylePreset(PresetSoftBtn, Math.Abs(opacity - 0.90) < 0.04);
-        StylePreset(PresetStdBtn, Math.Abs(opacity - 0.72) < 0.04);
-        StylePreset(PresetClearBtn, Math.Abs(opacity - 0.50) < 0.04);
-    }
-
-    static void StylePreset(Button btn, bool active)
-    {
-        btn.SetResourceReference(Button.BackgroundProperty, active ? "Accent" : "InputBg");
-        btn.SetResourceReference(Button.ForegroundProperty, active ? "AccentText" : "Subtle");
-        btn.SetResourceReference(Button.BorderBrushProperty, active ? "Accent" : "OutlineVariant");
-        btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
-    }
-
-    void SyncFromSettings()
-    {
-        var s = Settings.Current;
-        foreach (var (key, box) in showBoxes) box.IsChecked = !s.Hidden.Contains(key);
-        AdjustBox.IsChecked = !s.Locked;
-        GoalBox.SelectedItem = s.WaterGoalMl;
-        StyleTab(Tab0, currentTab == 0);
-        StyleTab(Tab1, currentTab == 1);
-        StyleTab(Tab2, currentTab == 2);
-        StyleTab(Tab3, currentTab == 3);
-        StyleTab(Tab4, currentTab == 4);
     }
 
     static App App => (App)Application.Current;
 
-    void Changed()
+    void BuildThemeCards()
     {
-        Message.Text = "";
-        Settings.Current.Save();
-        App.ApplySettings();
-        NativeBackdrop.ApplyTitleBarTheme(this);
-        SyncFromSettings();
-    }
+        ThemeGrid.Children.Clear();
+        var activeId = ThemeManager.Current.Id;
+        CurrentThemeLabel.Text = ThemeManager.Current.Name;
 
-    void AdjustClick(object sender, RoutedEventArgs e)
-    {
-        Settings.Current.Locked = AdjustBox.IsChecked != true;
-        if (Settings.Current.Locked) App.RememberPlacements();
-        Changed();
-    }
-
-    void ResetClick(object sender, RoutedEventArgs e) => App.ResetPlacements();
-
-    void ThemeChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ready || ThemeBox.SelectedItem is not string theme) return;
-        Settings.Current.ThemeName = theme;
-        Settings.Current.LightTheme = true;
-        Changed();
-    }
-
-    void CornerChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ready || CornerBox.SelectedItem is not ComboBoxItem item) return;
-        Settings.Current.CornerOverride = (string)item.Content;
-        Changed();
-    }
-
-    void FontScaleChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ready || FontScaleBox.SelectedItem is not ComboBoxItem item) return;
-        if (double.TryParse((string)item.Tag, CultureInfo.InvariantCulture, out var scale))
+        foreach (var theme in ThemeManager.All)
         {
-            Settings.Current.FontScale = scale;
-            Changed();
+            var selected = theme.Id == activeId;
+            var stack = new StackPanel();
+
+            var top = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+            var swatches = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var hex in theme.Swatches)
+            {
+                var col = (Color)ColorConverter.ConvertFromString(hex);
+                swatches.Children.Add(new Ellipse
+                {
+                    Width = 9,
+                    Height = 9,
+                    Fill = new SolidColorBrush(col),
+                    Stroke = new SolidColorBrush(Color.FromArgb(0x45, 0x80, 0x80, 0x80)),
+                    StrokeThickness = 1,
+                    Margin = new Thickness(0, 0, 3, 0),
+                });
+            }
+            DockPanel.SetDock(swatches, Dock.Left);
+            top.Children.Add(swatches);
+
+            var cat = new TextBlock
+            {
+                Text = theme.Category,
+                FontSize = 9.5,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            cat.SetResourceReference(TextBlock.ForegroundProperty, selected ? "Accent" : "Faint");
+            top.Children.Add(cat);
+            stack.Children.Add(top);
+
+            var title = new TextBlock
+            {
+                Text = theme.Name,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            title.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+            stack.Children.Add(title);
+
+            var sub = new TextBlock
+            {
+                Text = theme.Subtitle,
+                FontSize = 10,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 2, 0, 0),
+            };
+            sub.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
+            stack.Children.Add(sub);
+
+            var card = new Border
+            {
+                Child = stack,
+                Margin = new Thickness(3),
+                Padding = new Thickness(9, 7, 9, 7),
+                BorderThickness = new Thickness(selected ? 1.5 : 1),
+                Cursor = Cursors.Hand,
+                ToolTip = $"{theme.Name} — {theme.Subtitle}",
+            };
+            card.SetResourceReference(Border.CornerRadiusProperty, "ControlCornerRadius");
+            card.SetResourceReference(Border.BackgroundProperty, selected ? "AccentSoft" : "InputBg");
+            card.SetResourceReference(Border.BorderBrushProperty, selected ? "Accent" : "OutlineVariant");
+
+            var id = theme.Id;
+            card.MouseEnter += (_, _) =>
+            {
+                if (id != ThemeManager.Current.Id) card.SetResourceReference(Border.BackgroundProperty, "CardHover");
+            };
+            card.MouseLeave += (_, _) =>
+            {
+                if (id != ThemeManager.Current.Id) card.SetResourceReference(Border.BackgroundProperty, "InputBg");
+            };
+            card.MouseLeftButtonUp += (_, _) =>
+            {
+                if (id == ThemeManager.Current.Id) return;
+                App.ApplyTheme(id);
+                BuildThemeCards();
+            };
+
+            ThemeGrid.Children.Add(card);
         }
     }
 
-    void PresetOpacityClick(object sender, RoutedEventArgs e)
+    void OptionClick(object sender, RoutedEventArgs e)
     {
-        if (double.TryParse((string)((FrameworkElement)sender).Tag, CultureInfo.InvariantCulture, out var val))
-            OpacitySlider.Value = val;
-    }
-
-    void OpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        OpacityPercent.Text = $"{Math.Round(e.NewValue * 100)}%";
-        UpdatePresetButtons(e.NewValue);
-        if (!ready) return;
-        Settings.Current.Opacity = e.NewValue;
-        Settings.Current.Save();
-        Theme.Apply();
-    }
-
-    void FirstDayChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ready || FirstDayBox.SelectedIndex < 0) return;
-        Settings.Current.FirstDayMode = FirstDayBox.SelectedIndex;
-        Changed();
-    }
-
-    void GoalChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ready || GoalBox.SelectedItem is not int goal) return;
-        Settings.Current.WaterGoalMl = goal;
-        if (Settings.Current.DailyMetrics.FirstOrDefault(m => m.Id == "water") is { } water)
-            water.Goal = goal;
-        Changed();
-    }
-
-    void OpenDailyConfigClick(object sender, RoutedEventArgs e)
-    {
-        new DailyConfigWindow { Owner = this }.ShowDialog();
-    }
-
-    void ReminderChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ready || ReminderBox.SelectedItem is not ComboBoxItem item) return;
-        if (int.TryParse((string)item.Tag, out var mins))
-        {
-            Settings.Current.ReminderMinutes = mins;
-            Changed();
-        }
-    }
-
-    void TestReminderClick(object sender, RoutedEventArgs e) => App.TestReminder();
-
-    void DoneLimitChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!ready || DoneLimitBox.SelectedItem is not ComboBoxItem item) return;
-        if (int.TryParse((string)item.Tag, out var limit))
-        {
-            Settings.Current.DoneLimit = limit;
-            Changed();
-        }
-    }
-
-    void ConfirmDeleteClick(object sender, RoutedEventArgs e)
-    {
-        if (!ready) return;
+        Settings.Current.Notify = NotifyBox.IsChecked == true;
         Settings.Current.ConfirmDelete = ConfirmDeleteBox.IsChecked == true;
-        Changed();
+        Settings.Current.Save();
     }
+
+    void TestNotifyClick(object sender, RoutedEventArgs e) => Reminders.Test();
 
     void StartupClick(object sender, RoutedEventArgs e)
     {
