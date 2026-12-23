@@ -23,8 +23,6 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     readonly System.Windows.Threading.DispatcherTimer statusTimer = new() { Interval = TimeSpan.FromSeconds(4) };
     readonly StackPanel emptyHint = new() { IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock zoomText = new() { FontSize = 12, FontWeight = FontWeights.SemiBold, MinWidth = 44, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-    readonly StackPanel backlogDrawerList = new();
-    readonly Border backlogDrawer;
 
     // 畫布分層：groupLayer (0) < edgeLayer (1) < nodeLayer (10) < previewLayer (500) < anchorLayer (1000)；overlayCanvas 在 viewport 上層顯示浮動快建卡片
     readonly Grid viewport = new() { ClipToBounds = true, Focusable = true, AllowDrop = true };
@@ -89,13 +87,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         statusPill.Opacity = 0;
         statusTimer.Tick += (_, _) => { statusTimer.Stop(); Motion.To(statusPill, OpacityProperty, 0, 240); };
 
-        backlogDrawer = Ui.Float(new DockPanel(), 18, 14);
-        backlogDrawer.Width = 256;
-        backlogDrawer.Margin = new Thickness(20, 100, 0, 84);
-        backlogDrawer.HorizontalAlignment = HorizontalAlignment.Left;
-        backlogDrawer.VerticalAlignment = VerticalAlignment.Top;
-        backlogDrawer.Visibility = Visibility.Collapsed;
-        BuildBacklogDrawer();
+        backlogDrawer = BuildBacklogDrawer();
 
         // 畫布鋪滿整頁，工具浮在上面：左上切換白板、右上搜尋、下方中央是操作列
         emptyHint.Children.Add(new TextBlock { Text = "這塊白板還是空的", FontSize = 18, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) });
@@ -153,7 +145,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     UIElement BuildDock()
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(Ui.Btn("待辦", "\uEA37", ToggleBacklog, "WsGhost", "從待辦清單挑任務放上白板"));
+        row.Children.Add(backlogButton = Ui.Btn("待辦", "\uEA37", ToggleBacklog, "WsGhost", "從待辦清單挑任務放上白板"));
         row.Children.Add(Ui.Separator());
         row.Children.Add(Ui.Btn("任務", "\uE710", () => CreateNodeAtCenter("task", "新待處理任務"), "WsPrimary", "新增任務節點"));
         var text = Ui.Btn("文字", "\uE8D2", () => CreateNodeAtCenter("text", "設計備忘"), "WsGhost", "新增文字節點");
@@ -177,26 +169,6 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         dock.VerticalAlignment = VerticalAlignment.Bottom;
         dock.Margin = new Thickness(0, 0, 0, 20);
         return dock;
-    }
-
-    void ToggleBacklog()
-    {
-        if (backlogDrawer.Visibility == Visibility.Visible) { backlogDrawer.Visibility = Visibility.Collapsed; return; }
-        RenderBacklogDrawer();
-        backlogDrawer.Visibility = Visibility.Visible;
-        Motion.Slide(backlogDrawer, -32, 0);
-    }
-
-    void BuildBacklogDrawer()
-    {
-        var dock = (DockPanel)backlogDrawer.Child;
-        var title = new TextBlock { Text = "點一下放上白板", FontSize = 12.5, Margin = new Thickness(2, 0, 0, 10) };
-        title.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
-        DockPanel.SetDock(title, Dock.Top);
-        dock.Children.Add(title);
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = backlogDrawerList };
-        Motion.SetSmoothWheel(scroll, true);
-        dock.Children.Add(scroll);
     }
 
     void RenderBreadcrumbs()
@@ -277,7 +249,6 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         if (!dirty) return;
         dirty = false;
         RenderBoard();
-        if (backlogDrawer.Visibility == Visibility.Visible) RenderBacklogDrawer();
     }
 
     public void FlushSave()
@@ -482,7 +453,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         viewport.ContextMenu = BuildCanvasContextMenu();
         viewport.DragOver += (_, e) =>
         {
-            e.Effects = (e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(DataFormats.UnicodeText) || Hub.Dragged != null)
+            e.Effects = e.Data.GetDataPresent(MainWindow.DragFormat) ? DragDropEffects.Move : (e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(DataFormats.UnicodeText) || Hub.Dragged != null)
                 ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         };
@@ -513,6 +484,11 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     void OnViewportDrop(object sender, DragEventArgs e)
     {
         var dropPt = ScreenToCanvas(e.GetPosition(viewport));
+        if (MainWindow.TaskFrom(e) is { } dropped)
+        {
+            AddOrFocusTaskNode(dropped, dropPt);
+            return;
+        }
         if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] files)
         {
             double offset = 0;
@@ -732,6 +708,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         RenderEdges();
         UpdateSelectionAndAnchors();
         emptyHint.Visibility = board.Nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (backlogDrawer.Visibility == Visibility.Visible) RenderBacklogDrawer();
     }
 
     void AddNodeVisual(BoardNode node)
@@ -1664,48 +1641,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     #endregion
 
-    #region 待辦池抽屜與對話框
-
-    void RenderBacklogDrawer()
-    {
-        backlogDrawerList.Children.Clear();
-        var pending = Hub.Tasks.Where(t => !t.IsDone).OrderByDescending(t => t.InBacklog).ToList();
-        if (pending.Count == 0)
-        {
-            backlogDrawerList.Children.Add(new TextBlock
-            {
-                Text = "目前沒有未完成任務。",
-                FontSize = 12,
-                Foreground = Ui.Res("Faint"),
-                Margin = new Thickness(4, 12, 4, 0),
-            });
-            return;
-        }
-        foreach (var task in pending)
-        {
-            var item = new Border
-            {
-                CornerRadius = new CornerRadius(10),
-                Background = Ui.Res("CardBrush"),
-                BorderBrush = Ui.Res("OutlineVariant"),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 8, 10, 8),
-                Margin = new Thickness(0, 0, 0, 6),
-                Cursor = Cursors.Hand,
-                ToolTip = "點一下加入目前白板",
-                Child = new TextBlock
-                {
-                    Text = task.Title,
-                    FontSize = 12.5,
-                    Foreground = Ui.Res("Text"),
-                    TextWrapping = TextWrapping.Wrap,
-                },
-            };
-            var captured = task;
-            item.MouseLeftButtonUp += (_, _) => AddOrFocusTaskNode(captured);
-            backlogDrawerList.Children.Add(item);
-        }
-    }
+    #region 狀態訊息與對話框
 
     void SetStatus(string msg)
     {

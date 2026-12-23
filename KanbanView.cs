@@ -169,9 +169,8 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         if (task.IsDone) { if (task.CompletedAt is DateTime at) Fact("\uE73E", $"{at:M月d日 HH:mm} 完成"); }
         else if (task.DueDate is DateTime due)
         {
-            var days = (due.Date - DateTime.Today).Days;
-            Fact("\uE787", days switch { < 0 => $"{due:M月d日}，逾期 {-days} 天", 0 => "今天截止", 1 => "明天截止", <= 14 => $"{due:M月d日}，剩 {days} 天", _ => $"{due:M月d日}" },
-                days < 0 ? "Error" : days <= 1 ? "Accent" : "Subtle");
+            var (text, color) = DueText(due);
+            Fact("\uE787", text, color);
         }
         if (task.Steps.Count > 0) Fact("\uE9D5", $"{task.Steps.Count(s => s.Done)}／{task.Steps.Count} 步");
         if (task.Attachments.Count > 0) Fact("\uE723", $"{task.Attachments.Count} 個附件");
@@ -214,6 +213,13 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         return card;
     }
 
+    internal static (string Text, string Color) DueText(DateTime due)
+    {
+        var days = (due.Date - DateTime.Today).Days;
+        return (days switch { < 0 => $"{due:M月d日}，逾期 {-days} 天", 0 => "今天截止", 1 => "明天截止", <= 14 => $"{due:M月d日}，剩 {days} 天", _ => $"{due:M月d日}" },
+            days < 0 ? "Error" : days <= 1 ? "Accent" : "Subtle");
+    }
+
     ContextMenu BuildMenu(TodoTask task)
     {
         var menu = Ui.Menu();
@@ -234,7 +240,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         return menu;
     }
 
-    static void Move(TodoTask task, int column)
+    internal static void Move(TodoTask task, int column)
     {
         task.InBacklog = column == Backlog;
         task.SetColumn(Math.Max(0, column));
