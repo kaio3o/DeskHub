@@ -1,0 +1,371 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace DeskHub;
+
+// 獨立工作站視窗：左側可拉開的側邊欄切換延後載入的分頁
+public partial class WorkspaceWindow : Window
+{
+    enum WorkspaceTab { Timeline, Kanban, Board, Sticky, Calendar } // 前四個順序同側邊欄；整月日曆從小月曆的標題進入
+
+    static WorkspaceWindow? instance;
+    static bool forceClosing;
+
+    const double SideClosed = 72, SideOpen = 288;
+
+    TimelineView? timelineView;
+    KanbanView? kanbanView;
+    readonly MiniCalendar calendar = new();
+    bool sideOpen;
+    bool calendarStale = true;
+    DateTime shownDay = DateTime.Today;
+    CalendarView? calendarView;
+    CanvasBoardView? boardView;
+    StickyBoardView? stickyView;
+    WorkspaceTab activeTab = WorkspaceTab.Timeline;
+    readonly System.Windows.Threading.DispatcherTimer savePlacementTimer = new() { Interval = TimeSpan.FromMilliseconds(450) };
+
+    public static bool IsOpen => instance != null;
+    internal static FrameworkElement? CaptureRoot => instance?.Frame;
+
+    public static void Open(string? tab = null)
+    {
+        if (instance == null)
+            instance = new WorkspaceWindow();
+
+        if (instance.WindowState == WindowState.Minimized)
+            instance.WindowState = WindowState.Normal;
+
+        if (!instance.IsVisible)
+            instance.Show();
+
+        if (tab == "board") instance.SwitchTo(WorkspaceTab.Board);
+        else if (tab == "kanban") instance.SwitchTo(WorkspaceTab.Kanban);
+        else if (tab == "calendar") instance.SwitchTo(WorkspaceTab.Calendar);
+        else if (tab == "sticky") instance.SwitchTo(WorkspaceTab.Sticky);
+        else if (tab == "timeline") instance.SwitchTo(WorkspaceTab.Timeline);
+
+        instance.Activate();
+    }
+
+    // 開啟任務所在的白板並移到它的節點；還沒放上任何白板時，先問要放哪裡。
+    internal static void OpenTask(TodoTask task)
+    {
+        Open("board");
+        instance?.boardView?.OpenTask(task);
+    }
+
+    public static void ApplyThemeIfOpen()
+    {
+        if (instance == null) return;
+        instance.calendarStale = true;
+        instance.SyncCalendar();
+        foreach (IWorkspaceTabView? view in new IWorkspaceTabView?[]
+        {
+            instance.timelineView,
+            instance.kanbanView,
+            instance.calendarView,
+            instance.boardView,
+            instance.stickyView,
+        })
+        {
+            view?.ApplyTheme();
+        }
+    }
+
+    public static void ForceClose()
+    {
+        if (instance == null) return;
+        forceClosing = true;
+        try { instance.Close(); }
+        finally { forceClosing = false; }
+    }
+
+    WorkspaceWindow()
+    {
+        Resources.MergedDictionaries.Add(Ui.Theme);
+        InitializeComponent();
+        LoadWindowIcon();
+        RestorePlacement();
+        InitSidebar();
+
+        savePlacementTimer.Tick += (_, _) =>
+        {
+            savePlacementTimer.Stop();
+            SavePlacement();
+        };
+        LocationChanged += (_, _) => ScheduleSavePlacement();
+        SizeChanged += (_, _) => ScheduleSavePlacement();
+        StateChanged += (_, _) =>
+        {
+            Frame.Margin = WindowState == WindowState.Maximized ? new Thickness(7) : new Thickness(0);
+            MaxRestoreBtn.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+        };
+
+        Hub.ChangedWithSource += OnHubChanged;
+        Closing += OnWindowClosing;
+        Closed += OnWindowClosed;
+
+        SwitchTo(WorkspaceTab.Timeline);
+    }
+
+    void InitSidebar()
+    {
+        CalendarHost.Child = calendar;
+        calendar.DayPicked = ShowDay;
+        calendar.MonthPicked = () => SwitchTo(WorkspaceTab.Calendar);
+
+        double grabbed = 0;
+        SideGrip.DragStarted += (_, _) =>
+        {
+            Sidebar.BeginAnimation(WidthProperty, null);
+            PageShift.BeginAnimation(TranslateTransform.XProperty, null);
+            grabbed = System.Windows.Input.Mouse.GetPosition(Frame).X - Sidebar.Width;
+            SyncCalendar(force: true);
+        };
+        SideGrip.DragDelta += (_, _) => PullSidebar(System.Windows.Input.Mouse.GetPosition(Frame).X - grabbed);
+        // 朝另一邊拉過三成就算數，不必拉到底
+        SideGrip.DragCompleted += (_, _) => SetSidebar(SidePull > (sideOpen ? 0.7 : 0.3));
+        SideGrip.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (System.Windows.Input.Key.Left or System.Windows.Input.Key.Right)) return;
+            SetSidebar(e.Key == System.Windows.Input.Key.Right);
+            e.Handled = true;
+        };
+        SetSidebar(Settings.Current.SidebarOpen, 0);
+        RefreshToday();
+    }
+
+    // 0＝收起，1＝展開
+    double SidePull => (Sidebar.Width - SideClosed) / (SideOpen - SideClosed);
+
+    // 拖拉途中：側邊欄跟著滑鼠，頁面只平移，不每一格重新排版。
+    void PullSidebar(double width)
+    {
+        Sidebar.Width = Math.Clamp(width, SideClosed, SideOpen);
+        PageShift.X = Sidebar.Width - PageArea.Margin.Left;
+        foreach (var part in new UIElement[] { SideHead, CalendarHost, TodayTile }) part.BeginAnimation(OpacityProperty, null);
+        SideHead.Opacity = CalendarHost.Opacity = SidePull;
+        TodayTile.Opacity = Math.Max(0, 1 - SidePull * 2);
+    }
+
+    void SetSidebar(bool open, int ms = 220)
+    {
+        var width = open ? SideOpen : SideClosed;
+        var pageAt = PageArea.Margin.Left + PageShift.X;
+        sideOpen = open;
+        SideHead.IsHitTestVisible = CalendarHost.IsHitTestVisible = open;
+        TodayTile.IsHitTestVisible = !open;
+        PageArea.Margin = new Thickness(width, 0, 0, 0);
+        Motion.To(Sidebar, WidthProperty, width, ms);
+        Motion.To(PageShift, TranslateTransform.XProperty, 0, ms, pageAt - width);
+        Motion.To(SideHead, OpacityProperty, open ? 1 : 0, ms);
+        Motion.To(CalendarHost, OpacityProperty, open ? 1 : 0, ms);
+        Motion.To(TodayTile, OpacityProperty, open ? 0 : 1, ms);
+        SyncCalendar();
+        if (Settings.Current.SidebarOpen == open) return;
+        Settings.Current.SidebarOpen = open;
+        Settings.Current.Save();
+    }
+
+    void TodayClick(object sender, System.Windows.Input.MouseButtonEventArgs e) => ShowDay(DateTime.Today);
+
+    void RefreshToday()
+    {
+        TodayMonth.Text = $"{DateTime.Today:M月}";
+        TodayDay.Text = DateTime.Today.Day.ToString();
+    }
+
+    // 側邊欄收著時不重畫月曆，展開才補上。
+    void SyncCalendar(bool force = false)
+    {
+        if (!sideOpen && !force) return;
+        if (calendarStale) { calendarStale = false; calendar.Render(); }
+        calendar.ShowWeek(TimelineView.GetMondayOfWeek(shownDay), shownDay);
+    }
+
+    void ShowDay(DateTime day)
+    {
+        SwitchTo(WorkspaceTab.Timeline);
+        timelineView?.ScrollToDate(day);
+    }
+
+    // 彈窗開著時把後面壓暗。
+    public void Dim(bool on) => Motion.To(Scrim, OpacityProperty, on ? 0.55 : 0, 160);
+
+    void LoadWindowIcon()
+    {
+        try
+        {
+            using var stream = typeof(WorkspaceWindow).Assembly.GetManifestResourceStream("DeskHub.app.ico");
+            if (stream != null)
+            {
+                var frame = System.Windows.Media.Imaging.BitmapFrame.Create(stream, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                frame.Freeze();
+                Icon = frame;
+                Logo.Source = frame.Decoder?.Frames.MaxBy(f => f.PixelWidth) ?? frame;
+            }
+        }
+        catch { }
+    }
+
+    void ScheduleSavePlacement()
+    {
+        if (!IsLoaded || WindowState != WindowState.Normal) return;
+        savePlacementTimer.Stop();
+        savePlacementTimer.Start();
+    }
+
+    void RestorePlacement()
+    {
+        var saved = Settings.Current.GetWidgetPlacement("workspace");
+        if (saved == null || !OnScreen(saved)) return;
+        Width = Math.Max(MinWidth, saved.Width);
+        Height = Math.Max(MinHeight, saved.Height);
+        Left = saved.Left;
+        Top = saved.Top;
+    }
+
+    void SavePlacement()
+    {
+        if (WindowState != WindowState.Normal) return;
+        Settings.Current.SetWidgetPlacement("workspace", new Placement(Left, Top, Width, Height));
+        Settings.Current.Save();
+    }
+
+    static bool OnScreen(Placement p) =>
+        p.Left > SystemParameters.VirtualScreenLeft - p.Width + 80
+        && p.Left < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80
+        && p.Top >= SystemParameters.VirtualScreenTop
+        && p.Top < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 40;
+
+    void OnHubChanged(ChangeSource source)
+    {
+        if (source is not (ChangeSource.Notes or ChangeSource.Boards))
+        {
+            calendarStale = true;
+            RefreshToday();
+            SyncCalendar();
+        }
+        if (kanbanView != null && source != ChangeSource.Notes)
+        {
+            kanbanView.MarkDirty();
+            if (IsVisible && activeTab == WorkspaceTab.Kanban) kanbanView.EnsureSynced();
+        }
+        if (timelineView != null)
+        {
+            if (source is ChangeSource.Tasks or ChangeSource.GoogleEvents or ChangeSource.Sync or ChangeSource.Settings or ChangeSource.Boards or ChangeSource.Unknown)
+            {
+                timelineView.MarkDirty();
+                if (IsVisible && activeTab == WorkspaceTab.Timeline) timelineView.EnsureSynced();
+            }
+        }
+        if (calendarView != null && source is not (ChangeSource.Notes or ChangeSource.Boards))
+        {
+            calendarView.MarkDirty();
+            if (IsVisible && activeTab == WorkspaceTab.Calendar) calendarView.EnsureSynced();
+        }
+        if (stickyView != null)
+        {
+            if (source is ChangeSource.Notes or ChangeSource.Settings or ChangeSource.Unknown)
+            {
+                stickyView.MarkDirty();
+                if (IsVisible && activeTab == WorkspaceTab.Sticky) stickyView.EnsureSynced();
+            }
+        }
+        if (boardView != null)
+        {
+            if (source != ChangeSource.Boards && source is ChangeSource.Tasks or ChangeSource.Settings or ChangeSource.Unknown)
+            {
+                boardView.MarkDirty();
+                if (IsVisible && activeTab == WorkspaceTab.Board) boardView.EnsureSynced();
+            }
+        }
+    }
+
+    void SwitchTo(WorkspaceTab tab)
+    {
+        var from = activeTab;
+        activeTab = tab;
+        var buttons = Nav.Children.OfType<RadioButton>().ToList();
+        var inNav = (int)tab < buttons.Count;
+        if (inNav) buttons[(int)tab].IsChecked = true;
+        else foreach (var b in buttons) b.IsChecked = false;
+        Motion.To(NavMarkBox, OpacityProperty, inNav ? 1 : 0, 140);
+
+        UserControl view = tab switch
+        {
+            WorkspaceTab.Calendar => EnsureCalendarView(),
+            WorkspaceTab.Kanban => EnsureKanbanView(),
+            WorkspaceTab.Board => EnsureBoardView(),
+            WorkspaceTab.Sticky => EnsureStickyView(),
+            _ => EnsureTimelineView(),
+        };
+        if (PageHost.Children.Count == 1 && PageHost.Children[0] == view) return;
+
+        PageHost.Children.Clear();
+        PageHost.Children.Add(view);
+        ((IWorkspaceTabView)view).EnsureSynced();
+
+        // 標記滑到新位置，頁面朝同一個方向進場
+        if (inNav) Motion.To(NavMark, TranslateTransform.YProperty, (int)tab * 48, 240);
+        if (IsLoaded) Motion.Slide(view, 0, tab > from ? 28 : -28);
+    }
+
+    TimelineView EnsureTimelineView() => timelineView ??= new TimelineView
+    {
+        DayShown = day =>
+        {
+            shownDay = day;
+            SyncCalendar();
+        },
+    };
+
+    KanbanView EnsureKanbanView() => kanbanView ??= new KanbanView();
+
+    CalendarView EnsureCalendarView() => calendarView ??= new CalendarView
+    {
+        DayPicked = ShowDay,
+    };
+
+    CanvasBoardView EnsureBoardView() => boardView ??= new CanvasBoardView();
+    StickyBoardView EnsureStickyView() => stickyView ??= new StickyBoardView();
+
+    void NavClick(object sender, RoutedEventArgs e) => SwitchTo((WorkspaceTab)Nav.Children.IndexOf((UIElement)sender));
+    void SettingsClick(object sender, RoutedEventArgs e)
+    {
+        ((RadioButton)sender).IsChecked = false;
+        SettingsWindow.Open();
+    }
+    void MinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    void MaxRestoreClick(object sender, RoutedEventArgs e) =>
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+    void CloseWindowClick(object sender, RoutedEventArgs e) => Close();
+
+    void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        SavePlacement();
+        boardView?.FlushSave();
+
+        if (!forceClosing && Settings.Current.WorkspaceHideOnClose)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+    }
+
+    void OnWindowClosed(object? sender, EventArgs e)
+    {
+        savePlacementTimer.Stop();
+        Hub.ChangedWithSource -= OnHubChanged;
+        timelineView = null;
+        kanbanView = null;
+        calendarView = null;
+        boardView = null;
+        stickyView = null;
+        instance = null;
+    }
+}

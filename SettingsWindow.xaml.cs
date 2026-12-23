@@ -32,6 +32,7 @@ public partial class SettingsWindow : Window
         BuildThemeCards();
         NotifyBox.IsChecked = s.Notify;
         ConfirmDeleteBox.IsChecked = s.ConfirmDelete;
+        WorkspaceHideOnCloseBox.IsChecked = s.WorkspaceHideOnClose;
 
         // Google 日曆
         GoogleClientIdBox.Text = s.GoogleClientId;
@@ -154,6 +155,7 @@ public partial class SettingsWindow : Window
     {
         Settings.Current.Notify = NotifyBox.IsChecked == true;
         Settings.Current.ConfirmDelete = ConfirmDeleteBox.IsChecked == true;
+        Settings.Current.WorkspaceHideOnClose = WorkspaceHideOnCloseBox.IsChecked == true;
         Settings.Current.Save();
     }
 

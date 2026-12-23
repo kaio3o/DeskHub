@@ -12,6 +12,9 @@ class Settings
     public bool Locked { get; set; } = true;
     public bool ConfirmDelete { get; set; } = true;
     public bool Notify { get; set; } = true;
+    public bool WorkspaceHideOnClose { get; set; } = false; // 預設關閉直接 Close() 釋放；開啟則隱藏至背景保留快取
+    public string LastBoardId { get; set; } = "";
+    public bool SidebarOpen { get; set; } // 工作站側邊欄上次拉開還是收起
     public string Theme { get; set; } = ThemeManager.DefaultThemeId;
     public DateTime? LastDueNotice { get; set; }
     public string GoogleClientId { get; set; } = "";
@@ -60,7 +63,9 @@ class Settings
     }
 
     public static readonly string Dir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskHub");
+        Environment.GetEnvironmentVariable("DESKHUB_DATA_DIR") is { Length: > 0 } customDir
+            ? customDir
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskHub");
     static readonly string FilePath = Path.Combine(Dir, "settings.json");
     public static readonly Settings Current = Load();
 

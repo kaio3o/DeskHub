@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
@@ -10,12 +12,22 @@ public partial class App : Application
 {
     static Mutex? single;
 
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SetCurrentProcessExplicitAppUserModelID(string id);
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         if (e.Args.Contains("--selftest")) { Shutdown(SelfTest() ? 0 : 1); return; }
+        var shotIdx = Array.IndexOf(e.Args, "--screenshot");
+        if (shotIdx >= 0 && shotIdx + 1 < e.Args.Length)
+        {
+            CaptureScreenshots(e.Args[shotIdx + 1]);
+            return;
+        }
         single = new Mutex(true, "DeskHub.single", out var first);
         if (!first) { Shutdown(); return; }
+        SetCurrentProcessExplicitAppUserModelID("DeskHub.App"); // 工作列改用視窗自己的圖示，不用捷徑的舊快取
         ThemeManager.ApplyCurrent();
         ShowMain();
     }
@@ -95,6 +107,7 @@ public partial class App : Application
         Settings.Current.Save();
         ThemeManager.Apply(themeId);
         main.ApplyTheme();
+        WorkspaceWindow.ApplyThemeIfOpen();
     }
     public void RememberPlacements() => main.Remember();
     public void ResetPlacements() => main.ResetPlacement();
@@ -110,10 +123,96 @@ public partial class App : Application
     public void Quit()
     {
         quitting = true;
+        WorkspaceWindow.ForceClose();
         Hub.Save();
         main.Remember();
         tray?.Dispose();
         Shutdown();
+    }
+
+    async void CaptureScreenshots(string outputDir)
+    {
+        try
+        {
+            Directory.CreateDirectory(outputDir);
+            ThemeManager.ApplyCurrent();
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+            // 寫入唯讀展示用範例資料（在 --screenshot 隔離目錄下執行，不影響使用者真實資料）
+            var today = DateTime.Today;
+            var t1 = new TodoTask { Title = "DeskHub 工作站架構整理", Column = 1, DueDate = today.AddDays(2), Note = "整合白板節點、時間線與主題同步" };
+            var t2 = new TodoTask { Title = "實作白板貝茲曲線與錨點吸附", Column = 0, DueDate = today };
+            var t3 = new TodoTask { Title = "更新 README 與發佈新版", Column = 0, DueDate = today.AddDays(1) };
+            var t4 = new TodoTask { Title = "替換小熊貓去背圖示", Column = 2, DueDate = today, CompletedAt = DateTime.Now };
+            var t5 = new TodoTask { Title = "研究深層子白板匯出功能", InBacklog = true };
+            Hub.Tasks.Clear();
+            Hub.Tasks.AddRange([t1, t2, t3, t4, t5]);
+
+            Hub.Notes.Clear();
+            Hub.Notes.AddRange([
+                new NoteItem { Content = "發佈前檢查清單\n• 跑 --selftest\n• 確認 9 款主題同步\n• 補上最新截圖", ColorTag = "amber", X = 48, Y = 40, Width = 240, Height = 170, ZIndex = 1 },
+                new NoteItem { Content = "白板快速鍵\nCtrl+C / V 複製貼上\nCtrl+Z 復原\nSpace 拖曳畫布", ColorTag = "lavender", X = 328, Y = 56, Width = 240, Height = 170, ZIndex = 2 },
+                new NoteItem { Content = "靈感草稿\n每個任務都可以往下展開專屬的深層子白板！", ColorTag = "mint", X = 608, Y = 44, Width = 240, Height = 165, ZIndex = 3 },
+            ]);
+            Hub.Save();
+
+            var demoBoard = BoardStore.EnsureDefaultBoard();
+            demoBoard.Name = "DeskHub 專案白板";
+            var n1 = new BoardNode { Kind = "task", X = 120, Y = 180, Width = 256, Height = 138, Title = t1.Title, Content = t1.Note, LinkedTaskId = t1.Id };
+            var n2 = new BoardNode { Kind = "task", X = 480, Y = 90, Width = 252, Height = 132, Title = t2.Title, Content = "拖曳四邊圓點建立貝茲連線，放開於空白處快建子節點。", LinkedTaskId = t2.Id };
+            var n3 = new BoardNode { Kind = "text", X = 480, Y = 265, Width = 252, Height = 108, Title = "主題同步備忘", Content = "工作站與桌面層共用 9 款主題，切換時即時生效。" };
+            var n4 = new BoardNode { Kind = "link", X = 480, Y = 415, Width = 252, Height = 96, Title = "DeskHub GitHub", Url = "https://github.com/kaio3o/DeskHub" };
+            demoBoard.Nodes = [n1, n2, n3, n4];
+            demoBoard.Edges =
+            [
+                new BoardEdge { FromId = n1.Id, ToId = n2.Id, FromAnchor = "right", ToAnchor = "left" },
+                new BoardEdge { FromId = n1.Id, ToId = n3.Id, FromAnchor = "right", ToAnchor = "left" },
+                new BoardEdge { FromId = n1.Id, ToId = n4.Id, FromAnchor = "right", ToAnchor = "left" },
+            ];
+            BoardStore.SaveBoard(demoBoard);
+
+            var desktopWin = new MainWindow { WindowStartupLocation = WindowStartupLocation.Manual, Left = -3000, Top = 0, ShowActivated = false };
+            desktopWin.Show();
+            await Task.Delay(500);
+            SaveElementPng((FrameworkElement)desktopWin.Content, Path.Combine(outputDir, "desktop.png"));
+            desktopWin.Close();
+
+            WorkspaceWindow.Open("timeline");
+            await Task.Delay(500);
+            if (WorkspaceWindow.CaptureRoot is { } root1)
+                SaveElementPng(root1, Path.Combine(outputDir, "workspace-timeline.png"));
+
+            WorkspaceWindow.Open("board");
+            await Task.Delay(500);
+            if (WorkspaceWindow.CaptureRoot is { } root2)
+                SaveElementPng(root2, Path.Combine(outputDir, "workspace-board.png"));
+
+            WorkspaceWindow.Open("sticky");
+            await Task.Delay(500);
+            if (WorkspaceWindow.CaptureRoot is { } root3)
+                SaveElementPng(root3, Path.Combine(outputDir, "workspace-sticky.png"));
+
+            WorkspaceWindow.ForceClose();
+            Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            File.WriteAllText(Path.Combine(outputDir, "shot_error.txt"), ex.ToString());
+            Shutdown(1);
+        }
+    }
+
+    static void SaveElementPng(FrameworkElement el, string path)
+    {
+        el.UpdateLayout();
+        var w = Math.Max(1, (int)Math.Ceiling(el.ActualWidth));
+        var h = Math.Max(1, (int)Math.Ceiling(el.ActualHeight));
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(el);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(path);
+        enc.Save(fs);
     }
 
     static bool SelfTest()
@@ -140,7 +239,51 @@ public partial class App : Application
 
             File.WriteAllText(path, "{ broken");
             var broken = new JsonStore<List<TodoTask>>(path);
-            var kept = broken.Warning != null && broken.Value.Count == 0 && dir.GetFiles("todo.json.bad-*").Length == 1;
+            var kept = broken.Warning != null && broken.Value.Count == 0 && dir.GetFiles("todo.json.bak-*").Length == 1;
+
+            // 舊版 notes.json 缺少座標欄位時，應自動給予預設值不拋例外
+            var notesPath = Path.Combine(dir.FullName, "notes.json");
+            File.WriteAllText(notesPath, """[{"Id":"n1","Content":"舊筆記","Pinned":true,"ColorTag":""}]""");
+            var oldNotes = new JsonStore<List<NoteItem>>(notesPath).Value;
+            var oldNotesOk = oldNotes is [{ Id: "n1", Content: "舊筆記", Pinned: true, Width: 220, Height: 160, ZIndex: 0 }] && !oldNotes[0].HasBoardPosition;
+            // 還沒排位的隨手記（座標 NaN）要能存檔再讀回
+            var noteStore = new JsonStore<List<NoteItem>>(Path.Combine(dir.FullName, "notes2.json"));
+            noteStore.Value.Add(new NoteItem { Content = "新" });
+            noteStore.Save();
+            oldNotesOk &= new JsonStore<List<NoteItem>>(Path.Combine(dir.FullName, "notes2.json")).Value is [{ Content: "新", HasBoardPosition: false }];
+
+            // 白板環狀參照 cycle guard 測試
+            var cycleBoard = new BoardData
+            {
+                Nodes = [new BoardNode { Id = "A" }, new BoardNode { Id = "B" }, new BoardNode { Id = "C" }],
+                Edges =
+                [
+                    new BoardEdge { FromId = "A", ToId = "B" },
+                    new BoardEdge { FromId = "B", ToId = "C" },
+                    new BoardEdge { FromId = "C", ToId = "A" },
+                ],
+            };
+            var cycleSubtree = cycleBoard.GetSubtreeNodeIds("A");
+            var cycleOk = cycleSubtree.Count == 3 && cycleSubtree.Contains("A") && cycleSubtree.Contains("B") && cycleSubtree.Contains("C");
+
+            // 對齊與均分
+            BoardNode At(double x, double y, double w) => new() { X = x, Y = y, Width = w, Height = 100 };
+            BoardNode[] trio = [At(0, 0, 100), At(130, 30, 200), At(600, 90, 100)];
+            BoardLayout.Align(trio, AlignMode.SpreadX);
+            var alignOk = trio.Select(n => n.X).SequenceEqual([0, 250, 600]);
+            BoardLayout.Align(trio, AlignMode.Right);
+            BoardLayout.Align(trio, AlignMode.Top);
+            alignOk &= trio.All(n => n.X + n.Width == 700 && n.Y == 0);
+
+            // 磁吸：左緣差 5 會吸上並畫線，差太遠不動
+            var (snapBy, snapLines) = BoardLayout.Snap(new Rect(105, 300, 80, 50), [new Rect(100, 0, 200, 100)], 7);
+            alignOk &= snapBy == new Vector(-5, 0) && snapLines is [var guide] && guide == (new Point(100, 0), new Point(100, 350));
+            alignOk &= BoardLayout.Snap(new Rect(120, 300, 80, 50), [new Rect(100, 0, 300, 100)], 7) is { By: { X: 0, Y: 0 }, Lines.Count: 0 };
+
+            // 便利貼轉任務：沒有標題時第一行當名稱，其餘進備註
+            var noteTaskOk = new NoteItem { Content = "買票\n週五前\n兩張" }.ToTask() is { Title: "買票", Note: "週五前\n兩張", InBacklog: true }
+                && new NoteItem { Title = "旅行", Content = "買票" }.ToTask() is { Title: "旅行", Note: "買票" }
+                && new NoteItem { Content = " \n " }.ToTask() == null;
 
             var parsedOk = NaturalDateParser.TryParse("明天 繳電費", out var d1, out var t1)
                 && d1.Date == DateTime.Today.AddDays(1) && t1 == "繳電費";
@@ -183,7 +326,7 @@ public partial class App : Application
                     && testDict.Contains("RootCornerRadius");
             }
 
-            return loaded && reopened && old && kept && parsedOk && topoOk && gcal && quick && themeOk;
+            return loaded && reopened && old && kept && oldNotesOk && cycleOk && alignOk && noteTaskOk && parsedOk && topoOk && gcal && quick && themeOk;
         }
         finally { dir.Delete(true); }
     }

@@ -18,10 +18,12 @@ sealed class TrayIcon : IDisposable
         icon = BuildIcon();
         var menu = new Forms.ContextMenuStrip();
 
-        var openSettings = new Forms.ToolStripMenuItem("開啟設定", null, (_, _) => app.Dispatcher.Invoke(SettingsWindow.Open))
+        var openWorkspace = new Forms.ToolStripMenuItem("開啟工作站", null, (_, _) => app.Dispatcher.Invoke(() => WorkspaceWindow.Open()))
         {
             Font = new Font(menu.Font, FontStyle.Bold),
         };
+        menu.Items.Add(openWorkspace);
+        var openSettings = new Forms.ToolStripMenuItem("開啟設定", null, (_, _) => app.Dispatcher.Invoke(SettingsWindow.Open));
         menu.Items.Add(openSettings);
         menu.Items.Add(new Forms.ToolStripMenuItem("傳送測試通知", null, (_, _) => app.Dispatcher.Invoke(Reminders.Test)));
         menu.Items.Add(new Forms.ToolStripSeparator());

@@ -43,7 +43,13 @@ class TodoTask
 // One value in one local JSON file.
 class JsonStore<T> where T : new()
 {
-    static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+    static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals, // 未排位的隨手記座標是 NaN
+    };
     readonly string path;
     public T Value { get; } = new();
     public string? Warning { get; }
@@ -53,10 +59,10 @@ class JsonStore<T> where T : new()
         this.path = path;
         if (!File.Exists(path)) return;
         // Read errors other than bad JSON propagate, so an unreadable file is never overwritten with an empty one.
-        try { Value = JsonSerializer.Deserialize<T>(File.ReadAllText(path)) ?? new(); }
+        try { Value = JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) ?? new(); }
         catch (JsonException)
         {
-            var backup = $"{path}.bad-{DateTime.Now:yyyyMMdd-HHmmss}";
+            var backup = $"{path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
             File.Move(path, backup);
             Warning = "資料檔損壞，原檔已改名保留：" + backup;
         }
@@ -203,8 +209,32 @@ static class NaturalDateParser
 class NoteItem
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Title { get; set; } = ""; // 選填的短標題；空白時便利貼顯示建立時間
     public string Content { get; set; } = "";
     public bool Pinned { get; set; }
     public string ColorTag { get; set; } = "";
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+
+    // 紙條牆自由畫布座標與外觀（舊版 notes.json 缺欄位時自動使用預設值，double.IsNaN 表示尚未排位）
+    public double X { get; set; } = double.NaN;
+    public double Y { get; set; } = double.NaN;
+    public double Width { get; set; } = 220;
+    public double Height { get; set; } = 160;
+    public double Rotation { get; set; }
+    public int ZIndex { get; set; }
+
+    [JsonIgnore]
+    public bool HasBoardPosition => !double.IsNaN(X) && !double.IsNaN(Y) && !double.IsInfinity(X) && !double.IsInfinity(Y);
+
+    // 有標題就用標題，否則第一行當任務名稱；其餘文字留在備註。整張空白時沒有東西可轉。
+    public TodoTask? ToTask()
+    {
+        var (title, rest) = (Title.Trim(), Content.Trim());
+        if (title.Length == 0)
+        {
+            var lines = rest.Split('\n', 2);
+            (title, rest) = (lines[0].Trim(), lines.Length > 1 ? lines[1].Trim() : "");
+        }
+        return title.Length == 0 ? null : new TodoTask { Title = title, Note = rest, InBacklog = true };
+    }
 }

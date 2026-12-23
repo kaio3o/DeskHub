@@ -1,8 +1,21 @@
 using System.IO;
+using System.Windows;
 
 namespace DeskHub;
 
 record PendingGoogleDelete(string CalendarId, string EventId);
+
+// 變更來源標記：防止雙視窗/雙向連動時觸發重入迴圈或重灌選取狀態
+enum ChangeSource
+{
+    Unknown,
+    Tasks,
+    GoogleEvents,
+    Notes,
+    Boards,
+    Settings,
+    Sync,
+}
 
 // The data every part of the window shares.
 static class Hub
@@ -19,14 +32,44 @@ static class Hub
     public static TodoTask? Dragged { get; set; }
     public static string Status { get; private set; } = todos.Warning ?? notes.Warning ?? "";
     public static event Action? Changed;
+    public static event Action<ChangeSource>? ChangedWithSource;
+
+    // 確保跨執行緒（如背景同步或計時器）也能安全派發到 UI 執行緒
+    static void DispatchChanged(ChangeSource source)
+    {
+        void Raise()
+        {
+            Changed?.Invoke();
+            ChangedWithSource?.Invoke(source);
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.CheckAccess())
+            Raise();
+        else
+            dispatcher.BeginInvoke(Raise);
+    }
+
+    // 某一天要顯示的 Google 行程（任務同步過去的那份不算），全天在前。
+    public static IEnumerable<GoogleEvent> EventsOn(DateTime day)
+    {
+        var s = Settings.Current;
+        if (!s.GoogleShowEvents) return [];
+        return GoogleEvents
+            .Where(e => string.IsNullOrEmpty(e.DeskHubTaskId) && e.OccursOn(day)
+                && (s.GoogleVisibleCalendarIds.Count == 0 || s.GoogleVisibleCalendarIds.Contains(e.CalendarId)))
+            .OrderBy(e => !e.IsAllDay).ThenBy(e => e.Start.TimeOfDay);
+    }
 
     // Redraw after a preference change; nothing to write.
-    public static void Refresh() => Changed?.Invoke();
+    public static void Refresh(ChangeSource source = ChangeSource.Settings) => DispatchChanged(source);
 
-    public static void Commit(bool triggerSync = true)
+    public static void Commit(bool triggerSync = true) => Commit(ChangeSource.Unknown, triggerSync);
+
+    public static void Commit(ChangeSource source, bool triggerSync = true)
     {
         Save();
-        Changed?.Invoke();
+        DispatchChanged(source);
         if (triggerSync && Settings.Current.GoogleSyncTodo && GoogleCalendarService.IsConnected)
             GoogleCalendarService.ScheduleTaskSync();
     }

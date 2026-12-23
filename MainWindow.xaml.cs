@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -14,7 +15,7 @@ namespace DeskHub;
 // The single DeskHub window: month calendar, 待辦池 / 隨手記 on the left; the day, its events, the board and the input line on the right.
 public partial class MainWindow : Window
 {
-    const string DragFormat = "DeskHub.Task";
+    internal const string DragFormat = "DeskHub.Task";
     const string Hint = "提示：! 截止日、# 類型（待處理／進行中／待辦池／記）、@ 時間建立日曆行程，打出符號會跳出選項，Tab 或 Enter 套用。";
     static readonly string[] Weekdays = ["日", "一", "二", "三", "四", "五", "六"];
     static readonly string[] ColumnNames = ["待處理", "進行中", "已完成"];
@@ -36,6 +37,11 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         ((FrameworkElement)Root.Child).SizeChanged += (_, _) => ClipRootContent();
+        InputBox.Loaded += (_, _) =>
+        {
+            if (InputBox.Template.FindName("PART_ContentHost", InputBox) is ScrollViewer host)
+                host.ScrollChanged += (_, _) => InputMirrorShift.X = -host.HorizontalOffset;
+        };
         foreach (var name in new[] { "一", "二", "三", "四", "五", "六", "日" })
         {
             var tb = new TextBlock { Text = name, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center };
@@ -244,6 +250,7 @@ public partial class MainWindow : Window
         return best.At;
     }
     void SettingsClick(object sender, RoutedEventArgs e) => SettingsWindow.Open();
+    void OpenWorkspaceClick(object sender, RoutedEventArgs e) => WorkspaceWindow.Open();
     void QuitClick(object sender, RoutedEventArgs e) => ((App)Application.Current).Quit();
 
     #endregion
@@ -441,6 +448,7 @@ public partial class MainWindow : Window
         month = month.AddMonths(e.Delta > 0 ? -1 : 1);
         e.Handled = true;
         Render();
+        Motion.Slide(MonthGrid, 0, e.Delta > 0 ? -16 : 16);
         _ = GoogleCalendarService.EnsureRangeAsync(month.AddDays(-7), month.AddMonths(1).AddDays(14));
     }
 
@@ -517,7 +525,7 @@ public partial class MainWindow : Window
     void EventsWheel(object sender, MouseWheelEventArgs e)
     {
         if (EventsScroll.ScrollableWidth <= 0) return;
-        EventsScroll.ScrollToHorizontalOffset(EventsScroll.HorizontalOffset - e.Delta);
+        Motion.Wheel(EventsScroll, e.Delta, horizontal: true);
         e.Handled = true;
     }
 
@@ -581,7 +589,9 @@ public partial class MainWindow : Window
             columnLists[c] = new StackPanel();
             var panel = new DockPanel();
             panel.Children.Add(header);
-            panel.Children.Add(new ScrollViewer { Content = columnLists[c], VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+            var columnScroll = new ScrollViewer { Content = columnLists[c], VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            Motion.SetSmoothWheel(columnScroll, true);
+            panel.Children.Add(columnScroll);
 
             var border = new Border
             {
@@ -693,7 +703,8 @@ public partial class MainWindow : Window
             card.Child = stack;
         }
 
-        HookTask(card, task, title);
+        HookTask(card, task, title, opensBoard: true);
+        card.ToolTip = "開啟對應的白板";
         return card;
     }
 
@@ -719,8 +730,8 @@ public partial class MainWindow : Window
         };
     }
 
-    // Drag to move, double-click to rename, right-click for the rest. Shared by board cards and 待辦池 rows.
-    void HookTask(Border element, TodoTask task, TextBlock title)
+    // Drag to move, right-click for the rest. A click opens the task on its whiteboard (board cards); a double-click renames (待辦池 rows).
+    void HookTask(Border element, TodoTask task, TextBlock title, bool opensBoard = false)
     {
         var normal = element.Background;
         element.MouseEnter += (_, _) => { if (!task.IsDone && task.Column != 1) element.Background = Res("CardHover"); };
@@ -728,10 +739,15 @@ public partial class MainWindow : Window
         element.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
-            if (e.ClickCount == 2) { pressAt = null; BeginRename(element, task, title); return; }
+            if (e.ClickCount == 2 && !opensBoard) { pressAt = null; BeginRename(element, task, title); return; }
             pressAt = e.GetPosition(this);
         };
-        element.MouseLeftButtonUp += (_, _) => pressAt = null;
+        element.MouseLeftButtonUp += (_, _) =>
+        {
+            var clicked = pressAt != null;
+            pressAt = null;
+            if (clicked && opensBoard) WorkspaceWindow.OpenTask(task);
+        };
         element.MouseMove += (_, e) =>
         {
             if (pressAt is not Point p || e.LeftButton != MouseButtonState.Pressed) return;
@@ -811,7 +827,7 @@ public partial class MainWindow : Window
         box.SelectAll();
     }
 
-    static TodoTask? TaskFrom(DragEventArgs e) =>
+    internal static TodoTask? TaskFrom(DragEventArgs e) =>
         e.Data.GetData(DragFormat) is string id ? Hub.Tasks.FirstOrDefault(t => t.Id == id) : null;
 
     #endregion
@@ -877,15 +893,19 @@ public partial class MainWindow : Window
     void BacklogTabClick(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
+        if (!showNotes) return;
         showNotes = false;
         ApplyTab();
+        Motion.Slide(BacklogPanel, -18, 0);
     }
 
     void NotesTabClick(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
+        if (showNotes) return;
         showNotes = true;
         ApplyTab();
+        Motion.Slide(NotesPanel, 18, 0);
     }
 
     void ApplyTab()
@@ -922,6 +942,7 @@ public partial class MainWindow : Window
         var changed = false;
         foreach (var note in Hub.Notes.ToList())
         {
+            if (note.HasBoardPosition) continue; // 便利貼本來就可以寫很多行，不能拆
             var lines = note.Content.Replace("\r", "").Split('\n').Select(CleanLine).Where(l => l.Length > 0).ToList();
             if (lines is [var only] && only == note.Content) continue;
             var at = Hub.Notes.IndexOf(note);
@@ -996,8 +1017,10 @@ public partial class MainWindow : Window
     void GoToNotePage(int index)
     {
         CloseNoteEditor(keep: true);
+        var forward = index > notePage;
         notePage = index;
         RenderNotes();
+        Motion.Slide(NoteLines, 0, forward ? 16 : -16);
     }
 
     void NotesWheel(object sender, MouseWheelEventArgs e)
@@ -1054,7 +1077,7 @@ public partial class MainWindow : Window
         var note = Hub.Notes.FirstOrDefault(n => n.Id == id);
         if (note == null) return null;
         note.Content = keep ? note.Content.Trim() : editingOriginal;
-        if (note.Content.Length == 0)
+        if (note.Content.Length + note.Title.Length == 0)
         {
             Hub.Notes.Remove(note);
             note = null;
@@ -1066,7 +1089,7 @@ public partial class MainWindow : Window
     FrameworkElement BuildNoteRow(NoteItem note, bool measureOnly)
     {
         var font = (FontFamily)Application.Current.Resources["AppFontFamily"];
-        var text = new TextBlock { Text = note.Content, FontFamily = font, FontSize = 14.5, TextWrapping = TextWrapping.Wrap, Foreground = Res("Text") };
+        var text = new TextBlock { Text = $"{note.Title}\n{note.Content}".Trim(), FontFamily = font, FontSize = 14.5, TextWrapping = TextWrapping.Wrap, Foreground = Res("Text") };
         var bullet = new TextBlock { Text = "•", FontFamily = font, FontSize = 14.5, Margin = new Thickness(0, 0, 8, 0), Foreground = Res("Subtle") };
         var dock = new DockPanel();
         DockPanel.SetDock(bullet, Dock.Left);
@@ -1183,13 +1206,12 @@ public partial class MainWindow : Window
 
     void ConvertNote(NoteItem note)
     {
-        var title = note.Content.Trim();
-        if (title.Length == 0) return;
-        Hub.Tasks.Add(new TodoTask { Title = title, InBacklog = true });
+        if (note.ToTask() is not TodoTask task) return;
+        Hub.Tasks.Add(task);
         Hub.Notes.Remove(note);
         Hub.Commit();
         RenderNotes();
-        ShowHint($"已把「{title}」加進待辦池");
+        ShowHint($"已把「{task.Title}」加進待辦池");
     }
 
     void QueueNoteSave()
@@ -1210,6 +1232,7 @@ public partial class MainWindow : Window
 
     void InputChanged(object sender, TextChangedEventArgs e)
     {
+        RenderMirror();
         RenderChips();
         UpdateSuggestions();
     }
@@ -1284,6 +1307,33 @@ public partial class MainWindow : Window
         InputBox.Text = before + text[suggestEnd..].TrimStart();
         InputBox.Focus();
         InputBox.CaretIndex = before.Length;
+    }
+
+    // Same colours as the chips: recognised tokens get a background, ones still being typed only a colour.
+    void RenderMirror()
+    {
+        InputMirror.Inlines.Clear();
+        foreach (var part in System.Text.RegularExpressions.Regex.Split(InputBox.Text, @"(\s+)"))
+        {
+            if (part.Length == 0) continue;
+            var run = new Run(part);
+            if (QuickEntry.Marks.Contains(part[0]))
+            {
+                if (QuickEntry.Parse(part).Title.Length > 0) run.Foreground = Res("Accent");
+                else
+                {
+                    var (bg, fg) = part[0] switch
+                    {
+                        '!' or '！' => ("Yellow", "YellowText"),
+                        '@' or '＠' => ("Blue", "YellowText"),
+                        _ => ("PurpleSoft", "PurpleText"),
+                    };
+                    run.Background = Res(bg);
+                    run.Foreground = Res(fg);
+                }
+            }
+            InputMirror.Inlines.Add(run);
+        }
     }
 
     void RenderChips()

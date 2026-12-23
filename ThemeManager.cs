@@ -520,6 +520,52 @@ static class ThemeManager
     {
         var d = Application.Current.Resources;
         spec.ApplyResources(d);
+        Ui.SyncFromAppTheme();
+    }
+
+    public static Brush Brush(string key) =>
+        Application.Current.Resources[key] as Brush ?? Brushes.Transparent;
+
+    public static CornerRadius Radius(string key) =>
+        Application.Current.Resources[key] is CornerRadius r ? r : new CornerRadius(10);
+
+    // 依 DialogPanel 亮度判斷目前主題為淺色或深色（用於便利貼配色與點陣透明度微調）
+    public static bool IsLightTheme()
+    {
+        if (Application.Current.Resources["DialogPanel"] is SolidColorBrush scb)
+        {
+            var c = scb.Color;
+            var lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+            return lum > 145;
+        }
+        return false;
+    }
+
+    // 依目前主題動態產生點陣網格畫布背景（深色／淺色／像素／粉彩皆自動貼合）
+    public static DrawingBrush CreateDotGridBrush()
+    {
+        var bg = Brush("DialogPanel");
+        Color dotColor = Color.FromArgb(0x38, 0x88, 0x88, 0xA0);
+        if (Application.Current.Resources["Faint"] is SolidColorBrush faintBrush)
+        {
+            var fc = faintBrush.Color;
+            dotColor = Color.FromArgb(IsLightTheme() ? (byte)0x55 : (byte)0x42, fc.R, fc.G, fc.B);
+        }
+        var dotBrush = new SolidColorBrush(dotColor);
+        dotBrush.Freeze();
+
+        var group = new DrawingGroup();
+        group.Children.Add(new GeometryDrawing(bg, null, new RectangleGeometry(new Rect(0, 0, 24, 24))));
+        group.Children.Add(new GeometryDrawing(dotBrush, null, new EllipseGeometry(new Point(12, 12), 1.15, 1.15)));
+
+        var brush = new DrawingBrush(group)
+        {
+            TileMode = TileMode.Tile,
+            Viewport = new Rect(0, 0, 24, 24),
+            ViewportUnits = BrushMappingMode.Absolute,
+        };
+        brush.Freeze();
+        return brush;
     }
 
     static SolidColorBrush Solid(string hex)

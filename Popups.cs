@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -24,35 +23,54 @@ static class Palette
     }
 }
 
-// The app's own confirm box, in place of the system MessageBox.
+// 全 app 共用的彈窗外殼：標題、內容、右下角兩顆按鈕。從工作站開出來的會換上工作站配色並壓暗背景。
 static class Dialogs
 {
-    public static bool Confirm(Window? owner, string title, string message, string okText = "刪除")
+    public static bool Confirm(Window? owner, string title, string message, string okText = "刪除") =>
+        Show(owner, title, Text(message), okText, danger: true);
+
+    public static TextBlock Text(string text, double bottom = 0)
     {
+        var block = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, LineHeight = 20, Margin = new Thickness(0, 0, 0, bottom) };
+        block.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
+        return block;
+    }
+
+    public static bool Show(Window? owner, string title, UIElement body, string okText, bool danger = false, TextBox? focus = null, double width = 340, bool cancel = true)
+    {
+        var workspace = owner as WorkspaceWindow;
         var win = new Window
         {
             Style = (Style)Application.Current.Resources["DialogWindow"],
             Title = title,
             ShowInTaskbar = false,
-            Topmost = true,
+            Topmost = workspace == null,
             WindowStartupLocation = owner?.IsVisible == true ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
         };
+        if (workspace != null) win.Resources.MergedDictionaries.Add(Ui.Theme);
         if (owner?.IsVisible == true) win.Owner = owner;
 
         var ok = false;
-        var panel = new StackPanel { Margin = new Thickness(22, 18, 22, 18), Width = 320 };
-        panel.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 30, 8) });
-        panel.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Res("Subtle"), Margin = new Thickness(0, 0, 0, 18) });
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "取消", IsCancel = true, MinWidth = 76, Margin = new Thickness(0, 0, 8, 0) };
-        var confirm = new Button { Content = okText, IsDefault = true, MinWidth = 76, Style = (Style)Application.Current.Resources["DangerButton"] };
+        var panel = new StackPanel { Margin = new Thickness(24, 22, 24, 22), Width = width };
+        panel.Children.Add(new TextBlock { Text = title, FontSize = 17, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 32, 10) });
+        panel.Children.Add(body);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 22, 0, 0) };
+        var cancelBtn = new Button { Content = "取消", IsCancel = true, MinWidth = 80, MinHeight = 34, Margin = new Thickness(0, 0, 8, 0) };
+        var confirm = new Button { Content = okText, IsDefault = true, MinWidth = 80, MinHeight = 34, Style = (Style)Application.Current.Resources[danger ? "DangerButton" : "PrimaryButton"] };
         confirm.Click += (_, _) => { ok = true; win.Close(); };
-        buttons.Children.Add(cancel);
+        if (cancel) buttons.Children.Add(cancelBtn);
         buttons.Children.Add(confirm);
         panel.Children.Add(buttons);
         win.Content = panel;
-        win.Loaded += (_, _) => cancel.Focus();
-        win.ShowDialog();
+        win.Loaded += (_, _) =>
+        {
+            if (focus == null) { (cancel ? cancelBtn : confirm).Focus(); return; }
+            focus.Focus();
+            focus.SelectAll();
+        };
+        workspace?.Dim(true);
+        try { win.ShowDialog(); }
+        finally { workspace?.Dim(false); }
         return ok;
     }
 }
@@ -142,7 +160,8 @@ sealed class Toast : Window
         Loaded += (_, _) =>
         {
             Reflow();
-            BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(180)));
+            Opacity = 1;
+            Motion.Slide(card, 48, 0, 260);
             life.Start();
         };
         Closed += (_, _) =>

@@ -1,6 +1,9 @@
 bin/
 obj/
 publish/
+publish_new/
+DeskHub/
+*.zip
 .vs/
 *.user
 # 登入資料絕不進版控
