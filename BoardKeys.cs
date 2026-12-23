@@ -87,6 +87,7 @@ sealed partial class CanvasBoardView
     [
         ("Ctrl+A", "全選"), ("Shift／Ctrl+點擊", "加選或取消選取"), ("空白處拖曳", "框選"),
         ("Ctrl+C／X／V", "複製、剪下、貼上"), ("Ctrl+D", "建立副本"), ("Ctrl+拖曳", "拖出一份副本"), ("Delete", "刪除"),
+        ("Ctrl+G", "成組，加 Shift 解散群組"), ("Ctrl+B", "收進新的子白板"), ("拖到任務卡片上", "收進它的子白板"),
         ("Ctrl+Z／Ctrl+Y", "復原、重做"), ("方向鍵", "微調位置，加 Shift 移動更多"), ("F2", "編輯節點"),
         ("Alt+A／H／D", "靠左、水平置中、靠右"), ("Alt+W／V／S", "靠上、垂直置中、靠下"), ("Alt+Shift+H／V", "水平、垂直均分間距"),
         ("Ctrl+0", "回到原點與 100%"), ("Ctrl++／−", "放大、縮小"), ("Space 或中鍵拖曳", "移動畫布"),
@@ -117,6 +118,7 @@ sealed partial class CanvasBoardView
     {
         undo.Clear();
         redo.Clear();
+        transfers.Clear();
         saved = Capture();
     }
 
@@ -138,6 +140,7 @@ sealed partial class CanvasBoardView
     {
         if (back.Count == 0) { SetStatus(nothing); return; }
         forth.Push(saved);
+        ReplayTransfers(saved, back.Peek());
         saved = back.Pop();
         var state = JsonSerializer.Deserialize<Snapshot>(saved)!;
         board.Nodes = state.Nodes;
@@ -165,11 +168,14 @@ sealed partial class CanvasBoardView
         }
         Action? act = (mods, key) switch
         {
-            (ModifierKeys.Control, Key.A) => () => { selection.UnionWith(board.Nodes.Select(n => n.Id)); UpdateSelectionAndAnchors(); RenderEdges(); },
+            (ModifierKeys.Control, Key.A) => SelectAll,
             (ModifierKeys.Control, Key.C) => () => CopySelection(cut: false),
             (ModifierKeys.Control, Key.X) => () => CopySelection(cut: true),
             (ModifierKeys.Control, Key.V) => () => { if (viewport.IsMouseOver) PasteFromClipboardAt(ScreenToCanvas(Mouse.GetPosition(viewport))); else PasteFromClipboard(); },
             (ModifierKeys.Control, Key.D) => DuplicateSelection,
+            (ModifierKeys.Control, Key.G) => CreateGroupFromSelectionOrCenter,
+            (ModifierKeys.Control | ModifierKeys.Shift, Key.G) => UngroupSelected,
+            (ModifierKeys.Control, Key.B) => PackSelectionIntoSubBoard,
             (ModifierKeys.Control, Key.Z) => () => Travel(undo, redo, "沒有可以復原的動作。"),
             (ModifierKeys.Control, Key.Y) or (ModifierKeys.Control | ModifierKeys.Shift, Key.Z) => () => Travel(redo, undo, "沒有可以重做的動作。"),
             (ModifierKeys.Control, Key.D0 or Key.NumPad0) => ResetViewport,
@@ -232,6 +238,13 @@ sealed partial class CanvasBoardView
         RenderEdges();
     }
 
+    void SelectAll()
+    {
+        selection.UnionWith(board.Nodes.Select(n => n.Id));
+        UpdateSelectionAndAnchors();
+        RenderEdges();
+    }
+
     void ToggleSelected(string id)
     {
         if (!selection.Remove(id)) selection.Add(id);
@@ -242,8 +255,9 @@ sealed partial class CanvasBoardView
     // 只對齊看得到的節點，不會被畫面外的東西吸走。
     List<Rect> VisibleOthers()
     {
+        var moving = MovingNodes.Select(n => n.Id).ToHashSet();
         var view = new Rect(ScreenToCanvas(new Point(0, 0)), ScreenToCanvas(new Point(viewport.ActualWidth, viewport.ActualHeight)));
-        return board.Nodes.Where(n => !selection.Contains(n.Id)).Select(n => new Rect(n.X, n.Y, n.Width, n.Height)).Where(view.IntersectsWith).ToList();
+        return board.Nodes.Where(n => !moving.Contains(n.Id) && nodeVisuals.ContainsKey(n.Id)).Select(GetNodeDisplayRect).Where(view.IntersectsWith).ToList();
     }
 
     static readonly Brush GuideBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xB8, 0x6B));
@@ -257,19 +271,30 @@ sealed partial class CanvasBoardView
         return by;
     }
 
+    // 群組當成一整塊來對齊，裡面的節點跟著平移。
     void AlignSelection(AlignMode mode)
     {
-        var nodes = SelectedNodes;
+        var units = SelectedNodes.Where(n => n.GroupId == null || !selection.Contains(n.GroupId)).ToList();
         var need = mode >= AlignMode.SpreadX ? 3 : 2;
-        if (nodes.Count < need) { SetStatus($"先選取至少 {need} 個節點，再對齊。"); return; }
-        BoardLayout.Align(nodes, mode);
-        PlaceNodes(nodes);
+        if (units.Count < need) { SetStatus($"先選取至少 {need} 個節點，再對齊。"); return; }
+        var boxes = units.Select(GetNodeDisplayRect).Select(r => new BoardNode { X = r.X, Y = r.Y, Width = r.Width, Height = r.Height }).ToList();
+        BoardLayout.Align(boxes, mode);
+        for (var i = 0; i < units.Count; i++)
+        {
+            var (dx, dy) = (boxes[i].X - units[i].X, boxes[i].Y - units[i].Y);
+            foreach (var n in IsGroup(units[i]) ? [units[i], .. GetGroupMembers(units[i].Id)] : new List<BoardNode> { units[i] })
+            {
+                n.X += dx;
+                n.Y += dy;
+            }
+        }
+        PlaceNodes(MovingNodes);
         SaveBoard();
     }
 
     void Nudge(Key key, double step)
     {
-        var nodes = SelectedNodes;
+        var nodes = MovingNodes;
         foreach (var n in nodes)
         {
             n.X += key == Key.Left ? -step : key == Key.Right ? step : 0;
@@ -289,6 +314,12 @@ sealed partial class CanvasBoardView
 
     void RemoveSelected()
     {
+        var removedGroupIds = board.Nodes.Where(n => IsGroup(n) && selection.Contains(n.Id)).Select(n => n.Id).ToHashSet();
+        if (removedGroupIds.Count > 0)
+        {
+            foreach (var n in board.Nodes.Where(n => n.GroupId != null && removedGroupIds.Contains(n.GroupId)))
+                n.GroupId = null;
+        }
         board.Nodes.RemoveAll(n => selection.Contains(n.Id));
         board.Edges.RemoveAll(e => selection.Contains(e.FromId) || selection.Contains(e.ToId));
         selection.Clear();
@@ -304,7 +335,12 @@ sealed partial class CanvasBoardView
 
     static T Copy<T>(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value))!;
 
-    NodeClip TakeClip(string? cutId) => Copy(new NodeClip(cutId, SelectedNodes, board.Edges.Where(e => selection.Contains(e.FromId) && selection.Contains(e.ToId)).ToList()));
+    NodeClip TakeClip(string? cutId)
+    {
+        var nodes = MovingNodes;
+        var ids = nodes.Select(n => n.Id).ToHashSet();
+        return Copy(new NodeClip(cutId, nodes, board.Edges.Where(e => ids.Contains(e.FromId) && ids.Contains(e.ToId)).ToList()));
+    }
 
     void CopySelection(bool cut)
     {
@@ -315,7 +351,11 @@ sealed partial class CanvasBoardView
         data.SetText(string.Join(Environment.NewLine, clip.Nodes.Select(n => n.Title)));
         try { Clipboard.SetDataObject(data, true); }
         catch (ExternalException) { SetStatus("剪貼簿正被其他程式使用，再試一次。"); return; }
-        if (cut) RemoveSelected();
+        if (cut)
+        {
+            selection.UnionWith(clip.Nodes.Select(n => n.Id)); // 剪下群組時連裡面的節點一起
+            RemoveSelected();
+        }
         SetStatus(cut ? $"已剪下 {clip.Nodes.Count} 個節點。" : $"已複製 {clip.Nodes.Count} 個節點。");
     }
 
@@ -352,7 +392,8 @@ sealed partial class CanvasBoardView
     {
         var clip = TakeClip(null);
         AddClip(clip, 0, 0);
-        foreach (var node in clip.Nodes) AddNodeVisual(node);
+        var map = board.Nodes.ToDictionary(n => n.Id);
+        foreach (var node in clip.Nodes.Where(n => !IsHiddenByCollapsedGroup(n, map))) AddNodeVisual(node);
         UpdateSelectionAndAnchors();
     }
 
@@ -361,6 +402,7 @@ sealed partial class CanvasBoardView
         // 剪下後第一次貼上是搬移，保留任務連動與子白板；其他情況都是獨立的新節點
         var move = clip.CutId != null && clip.Nodes.All(n => board.Nodes.All(b => b.Id != n.Id)) && movedCuts.Add(clip.CutId);
         var ids = new Dictionary<string, string>();
+        var groups = clip.Nodes.Where(IsGroup).Select(n => n.Id).ToHashSet();
         foreach (var node in clip.Nodes)
         {
             if (!move)
@@ -379,6 +421,9 @@ sealed partial class CanvasBoardView
             node.X += dx;
             node.Y += dy;
         }
+        // 群組有一起複製的，改跟新的群組；其餘看落點在哪個群組裡
+        foreach (var node in clip.Nodes.Where(n => n.GroupId != null))
+            node.GroupId = groups.Contains(node.GroupId!) ? ids.GetValueOrDefault(node.GroupId!, node.GroupId!) : null;
         foreach (var edge in clip.Edges)
         {
             edge.Id = Guid.NewGuid().ToString("N");
@@ -387,6 +432,7 @@ sealed partial class CanvasBoardView
         }
         board.Nodes.AddRange(clip.Nodes);
         board.Edges.AddRange(clip.Edges);
+        AssignGroupsOnDrop(clip.Nodes);
         selection.Clear();
         selection.UnionWith(clip.Nodes.Select(n => n.Id));
     }
@@ -396,12 +442,15 @@ sealed partial class CanvasBoardView
     #region 框選與選取列
 
     Point? marqueeStart;
-    readonly Rectangle marquee = new() { Fill = new SolidColorBrush(Color.FromArgb(0x26, 0xC6, 0xAF, 0xFA)), Stroke = Ui.Res("Accent"), StrokeThickness = 1, RadiusX = 4, RadiusY = 4, IsHitTestVisible = false };
+    readonly Rectangle marquee = new() { StrokeThickness = 1, RadiusX = 4, RadiusY = 4, IsHitTestVisible = false };
     HashSet<string> marqueeBase = [];
 
     void BeginMarquee(Point at)
     {
         marqueeStart = at;
+        marquee.Stroke = Ui.Res("Accent");
+        marquee.Fill = Ui.Res("Accent").Clone();
+        marquee.Fill.Opacity = 0.15;
         marqueeBase = (Keyboard.Modifiers & (ModifierKeys.Shift | ModifierKeys.Control)) != 0 ? [.. selection] : [];
         selection.Clear();
         selection.UnionWith(marqueeBase);
@@ -420,7 +469,12 @@ sealed partial class CanvasBoardView
         marquee.Width = box.Width;
         marquee.Height = box.Height;
         var area = new Rect(ScreenToCanvas(box.TopLeft), ScreenToCanvas(box.BottomRight));
-        var next = board.Nodes.Where(n => area.IntersectsWith(new Rect(n.X, n.Y, n.Width, n.Height))).Select(n => n.Id).Concat(marqueeBase).ToHashSet();
+        var next = board.Nodes
+            .Where(n => !IsGroup(n) && !IsHiddenByCollapsedGroup(n, board.Nodes.ToDictionary(x => x.Id)))
+            .Where(n => area.IntersectsWith(new Rect(n.X, n.Y, n.Width, n.Height)))
+            .Select(n => n.Id)
+            .Concat(marqueeBase)
+            .ToHashSet();
         if (next.SetEquals(selection)) return;
         selection.Clear();
         selection.UnionWith(next);
@@ -442,7 +496,9 @@ sealed partial class CanvasBoardView
         Button Tool(string shape, string tip, Action act)
         {
             var button = Ui.Btn(null, null, act, "WsGhost", tip);
-            button.Content = new Path { Data = Geometry.Parse(shape), Stroke = Ui.Res("Subtle"), StrokeThickness = 1.4, Width = 16, Height = 16 };
+            var icon = new Path { Data = Geometry.Parse(shape), StrokeThickness = 1.4, Width = 16, Height = 16 };
+            icon.SetResourceReference(Shape.StrokeProperty, "Subtle");
+            button.Content = icon;
             row.Children.Add(button);
             return button;
         }
@@ -455,6 +511,8 @@ sealed partial class CanvasBoardView
         spreadButtons.Add(Tool("M1.5,2 V14 M14.5,2 V14 M6,4 H10 V12 H6 Z", "水平均分（Alt+Shift+H）", () => AlignSelection(AlignMode.SpreadX)));
         spreadButtons.Add(Tool("M2,1.5 H14 M2,14.5 H14 M4,6 V10 H12 V6 Z", "垂直均分（Alt+Shift+V）", () => AlignSelection(AlignMode.SpreadY)));
         row.Children.Add(Ui.Separator());
+        row.Children.Add(Ui.Btn("成組", "\uE8B7", CreateGroupFromSelectionOrCenter, "WsGhost", "把選取的節點框成群組（Ctrl+G）"));
+        row.Children.Add(Ui.Btn("子白板", "\uE8A7", PackSelectionIntoSubBoard, "WsGhost", "把選取的節點收進新的子白板（Ctrl+B）"));
         row.Children.Add(Ui.Btn(null, "\uE8C8", DuplicateSelection, "WsGhost", "建立副本（Ctrl+D）"));
         row.Children.Add(Ui.Btn(null, "\uE74D", DeleteSelection, "WsGhost", "刪除（Delete）"));
 
@@ -495,7 +553,7 @@ sealed partial class CanvasBoardView
 
     string? ChooseBoardFor(TodoTask task)
     {
-        var boards = BoardStore.LoadTopLevelIndex();
+        var boards = TabBoards();
         var chosen = navStack[0].BoardId;
         var choices = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
         void Draw()

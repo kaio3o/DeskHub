@@ -16,6 +16,7 @@ class Settings
     public string LastBoardId { get; set; } = "";
     public bool SidebarOpen { get; set; } // 工作站側邊欄上次拉開還是收起
     public string Theme { get; set; } = ThemeManager.DefaultThemeId;
+    public string? AccentOverride { get; set; } // null 或空字串代表使用該主題預設強調色
     public DateTime? LastDueNotice { get; set; }
     public string GoogleClientId { get; set; } = "";
     public string GoogleClientSecret { get; set; } = "";

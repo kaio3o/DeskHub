@@ -69,6 +69,7 @@ static class Hub
     public static void Commit(ChangeSource source, bool triggerSync = true)
     {
         Save();
+        BoardStore.ForgetTaskBoards(); // 子白板以任務名稱顯示，任務改名後要重讀
         DispatchChanged(source);
         if (triggerSync && Settings.Current.GoogleSyncTodo && GoogleCalendarService.IsConnected)
             GoogleCalendarService.ScheduleTaskSync();

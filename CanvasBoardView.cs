@@ -26,10 +26,11 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     readonly StackPanel backlogDrawerList = new();
     readonly Border backlogDrawer;
 
-    // 畫布分層：edgeLayer (1) < nodeLayer (10) < previewLayer (500) < anchorLayer (1000)；overlayCanvas 在 viewport 上層顯示浮動快建卡片
+    // 畫布分層：groupLayer (0) < edgeLayer (1) < nodeLayer (10) < previewLayer (500) < anchorLayer (1000)；overlayCanvas 在 viewport 上層顯示浮動快建卡片
     readonly Grid viewport = new() { ClipToBounds = true, Focusable = true, AllowDrop = true };
     readonly Canvas world = new() { Background = Brushes.Transparent };
     readonly MatrixTransform worldTransform = new();
+    readonly Canvas groupLayer = new() { Background = Brushes.Transparent };
     readonly Canvas edgeLayer = new() { Background = Brushes.Transparent };
     readonly Canvas nodeLayer = new() { Background = Brushes.Transparent };
     readonly Canvas previewLayer = new() { IsHitTestVisible = false, Background = Brushes.Transparent };
@@ -64,14 +65,14 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     public CanvasBoardView()
     {
         // 點陣跟著平移縮放，拖動時才感覺得到是整張畫布在動
-        var dots = StickyBoardView.CreateDotGridBrush().Clone();
-        dots.Transform = worldTransform;
-        viewport.Background = dots;
+        PaintDots();
         world.RenderTransform = worldTransform;
+        Panel.SetZIndex(groupLayer, 0);
         Panel.SetZIndex(edgeLayer, 1);
         Panel.SetZIndex(nodeLayer, 10);
         Panel.SetZIndex(previewLayer, 500);
         Panel.SetZIndex(anchorLayer, 1000);
+        world.Children.Add(groupLayer);
         world.Children.Add(edgeLayer);
         world.Children.Add(nodeLayer);
         world.Children.Add(previewLayer);
@@ -98,7 +99,9 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
         // 畫布鋪滿整頁，工具浮在上面：左上切換白板、右上搜尋、下方中央是操作列
         emptyHint.Children.Add(new TextBlock { Text = "這塊白板還是空的", FontSize = 18, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) });
-        emptyHint.Children.Add(new TextBlock { Text = "從下方新增任務或文字，也可以按 Ctrl+V 貼上圖片、連結，或直接把檔案拖進來。", FontSize = 13, Foreground = Ui.Res("Subtle") });
+        var emptyTip = new TextBlock { Text = "從下方新增任務或文字，也可以按 Ctrl+V 貼上圖片、連結，或直接把檔案拖進來。", FontSize = 13 };
+        emptyTip.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
+        emptyHint.Children.Add(emptyTip);
         Content = new Grid { Children = { viewport, emptyHint, backlogDrawer, BuildTopBar(), statusPill, BuildSelectionBar(), BuildDock() } };
 
         WireViewportEvents();
@@ -132,6 +135,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
                     n.Title.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ||
                     n.Content.Contains(searchQuery, StringComparison.OrdinalIgnoreCase));
                 if (hit == null) { SetStatus($"找不到「{searchQuery}」。"); return; }
+                Reveal(hit);
                 selectedNodeId = hit.Id;
                 CenterOnNode(hit);
                 UpdateSelectionAndAnchors();
@@ -155,6 +159,9 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         var text = Ui.Btn("文字", "\uE8D2", () => CreateNodeAtCenter("text", "設計備忘"), "WsGhost", "新增文字節點");
         text.Margin = new Thickness(4, 0, 0, 0);
         row.Children.Add(text);
+        var groupBtn = Ui.Btn("群組", "\uE8B7", CreateGroupFromSelectionOrCenter, "WsGhost", "建立群組框，或將已選節點成組");
+        groupBtn.Margin = new Thickness(4, 0, 0, 0);
+        row.Children.Add(groupBtn);
         row.Children.Add(Ui.Btn("貼上", "\uE77F", PasteFromClipboard, "WsGhost", "貼上圖片、連結或文字（Ctrl+V）"));
         row.Children.Add(Ui.Separator());
         row.Children.Add(Ui.Btn(null, "\uE738", () => ZoomByStep(1.0 / 1.25), "WsGhost", "縮小"));
@@ -183,34 +190,13 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     void BuildBacklogDrawer()
     {
         var dock = (DockPanel)backlogDrawer.Child;
-        var title = new TextBlock { Text = "點一下放上白板", FontSize = 12.5, Foreground = Ui.Res("Subtle"), Margin = new Thickness(2, 0, 0, 10) };
+        var title = new TextBlock { Text = "點一下放上白板", FontSize = 12.5, Margin = new Thickness(2, 0, 0, 10) };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         DockPanel.SetDock(title, Dock.Top);
         dock.Children.Add(title);
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = backlogDrawerList };
         Motion.SetSmoothWheel(scroll, true);
         dock.Children.Add(scroll);
-    }
-
-    void RenderBoardTabs()
-    {
-        boardTabsPanel.Children.Clear();
-        var activeTopId = navStack.Count > 0 ? navStack[0].BoardId : board.Id;
-        foreach (var entry in BoardStore.LoadTopLevelIndex())
-        {
-            var tab = Ui.Btn(entry.Name, null, () => SwitchToTopBoard(entry), entry.Id == activeTopId ? "WsActive" : "WsPill");
-            tab.Margin = new Thickness(0, 0, 6, 6);
-            var menu = Ui.Menu();
-            menu.Item("重新命名白板", "\uE8AC", () =>
-            {
-                SwitchToTopBoard(entry);
-                RenameCurrentBoard();
-            });
-            tab.ContextMenu = menu;
-            boardTabsPanel.Children.Add(tab);
-        }
-        var add = Ui.Btn(null, "\uE710", CreateNewBoard, "WsPill", "新增白板");
-        add.Margin = new Thickness(0, 0, 0, 6);
-        boardTabsPanel.Children.Add(add);
     }
 
     void RenderBreadcrumbs()
@@ -300,18 +286,19 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         BoardStore.SaveBoard(board);
     }
 
-    public void AddOrFocusTaskNode(TodoTask task)
+    public void AddOrFocusTaskNode(TodoTask task, Point? at = null)
     {
         var existing = board.Nodes.FirstOrDefault(n => n.LinkedTaskId == task.Id);
         if (existing != null)
         {
+            Reveal(existing);
             selectedNodeId = existing.Id;
             CenterOnNode(existing);
             RenderBoard();
             Motion.Pop(nodeVisuals[existing.Id], 1.12, 360, new Point(0.5, 0.5));
             return;
         }
-        var center = ScreenToCanvas(new Point(Math.Max(260, viewport.ActualWidth / 2), Math.Max(180, viewport.ActualHeight / 2)));
+        var center = at ?? ScreenToCanvas(new Point(Math.Max(260, viewport.ActualWidth / 2), Math.Max(180, viewport.ActualHeight / 2)));
         var node = new BoardNode
         {
             Kind = "task",
@@ -330,7 +317,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         selectedNodeId = node.Id;
         SaveBoard();
         RenderBoard();
-        CenterOnNode(node);
+        if (at == null) CenterOnNode(node);
         SetStatus($"已將「{task.Title}」加入目前白板。");
     }
 
@@ -438,7 +425,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         viewport.PreviewMouseDown += (_, e) =>
         {
             viewTo = null; // 按下就停在目前畫面，座標才對得上
-            if (e.OriginalSource == viewport || e.OriginalSource == world || e.OriginalSource == edgeLayer || e.OriginalSource == nodeLayer)
+            if (IsEmptySpot(e.OriginalSource))
             {
                 DismissQuickCreateCard();
             }
@@ -457,7 +444,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
         viewport.MouseLeftButtonDown += (_, e) =>
         {
-            if (e.OriginalSource == viewport || e.OriginalSource == world || e.OriginalSource == edgeLayer || e.OriginalSource == nodeLayer)
+            if (IsEmptySpot(e.OriginalSource))
             {
                 BeginMarquee(e.GetPosition(viewport));
             }
@@ -502,6 +489,11 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         viewport.Drop += OnViewportDrop;
     }
 
+    // 畫布的空白處，包含展開群組框裡沒有節點的地方
+    bool IsEmptySpot(object source) =>
+        source == viewport || source == world || source == edgeLayer || source == nodeLayer
+        || source is Border { Tag: string id } && board.Nodes.Any(n => n.Id == id && IsGroup(n) && !n.Collapsed);
+
     ContextMenu BuildCanvasContextMenu()
     {
         var menu = Ui.Menu();
@@ -509,7 +501,12 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         menu.Opened += (_, _) => at = ScreenToCanvas(Mouse.GetPosition(viewport));
         menu.Item("新增任務", "\uE73A", () => CreateNode("task", "新待處理任務", at));
         menu.Item("新增文字", "\uE8D2", () => CreateNode("text", "設計備忘", at));
+        menu.Item("新增群組", "\uE8B7", () => CreateEmptyGroup(at));
+        var backlog = menu.Item("從待辦放入", "\uE8FD", () => { });
+        menu.Opened += (_, _) => FillBacklogMenu(backlog, () => at);
+        menu.Items.Add(new Separator());
         menu.Item("貼上", "\uE77F", () => PasteFromClipboardAt(at), keys: "Ctrl+V");
+        menu.Item("全選", "\uE8B3", SelectAll, keys: "Ctrl+A");
         return menu;
     }
 
@@ -613,6 +610,12 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     void PasteFromClipboardAt(Point canvasPt)
     {
+        try { PasteAt(canvasPt); }
+        catch (System.Runtime.InteropServices.ExternalException) { SetStatus("剪貼簿正被其他程式使用，再試一次。"); }
+    }
+
+    void PasteAt(Point canvasPt)
+    {
         if (PasteNodes(canvasPt)) return;
         if (Clipboard.ContainsImage() && Clipboard.GetImage() is BitmapSource img)
         {
@@ -685,6 +688,14 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     BoardNode CreateNode(string kind, string title, Point canvasPt)
     {
+        var node = AddNode(kind, title, canvasPt);
+        SaveBoard();
+        RenderBoard();
+        return node;
+    }
+
+    BoardNode AddNode(string kind, string title, Point canvasPt)
+    {
         var w = kind == "task" ? 252 : 240;
         var h = kind == "task" ? 132 : 108;
         var node = new BoardNode
@@ -698,8 +709,6 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         };
         board.Nodes.Add(node);
         selectedNodeId = node.Id;
-        SaveBoard();
-        RenderBoard();
         return node;
     }
 
@@ -709,13 +718,16 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     void RenderBoard()
     {
+        groupLayer.Children.Clear();
         edgeLayer.Children.Clear();
         nodeLayer.Children.Clear();
         anchorLayer.Children.Clear();
         nodeVisuals.Clear();
         anchorGroups.Clear();
 
-        foreach (var node in board.Nodes) AddNodeVisual(node);
+        var map = board.Nodes.ToDictionary(n => n.Id);
+        foreach (var group in board.Nodes.Where(IsGroup)) AddNodeVisual(group);
+        foreach (var node in board.Nodes.Where(n => !IsGroup(n) && !IsHiddenByCollapsedGroup(n, map))) AddNodeVisual(node);
 
         RenderEdges();
         UpdateSelectionAndAnchors();
@@ -724,6 +736,18 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     void AddNodeVisual(BoardNode node)
     {
+        if (IsGroup(node))
+        {
+            var groupVisual = BuildGroupVisual(node);
+            nodeVisuals[node.Id] = groupVisual;
+            groupLayer.Children.Add(groupVisual);
+
+            var groupAnchors = BuildAnchorGroup(node);
+            anchorGroups[node.Id] = groupAnchors;
+            anchorLayer.Children.Add(groupAnchors);
+            return;
+        }
+
         var visual = BuildNodeVisual(node);
         nodeVisuals[node.Id] = visual;
         nodeLayer.Children.Add(visual);
@@ -744,14 +768,24 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
                 board.Edges.Remove(edge);
                 continue;
             }
-            var p1 = GetAnchorPoint(from, edge.FromAnchor);
-            var p2 = GetAnchorPoint(to, edge.ToAnchor);
-            var highlighted = selection.Contains(edge.FromId) || selection.Contains(edge.ToId);
+            var resolvedFrom = ResolveEdgeEndpoint(from, map);
+            var resolvedTo = ResolveEdgeEndpoint(to, map);
+            // 兩端在同一個收合群組內時，隱藏內部連線
+            if (resolvedFrom.Id == resolvedTo.Id && (resolvedFrom.Id != from.Id || resolvedTo.Id != to.Id))
+                continue;
+
+            var p1 = GetAnchorPoint(resolvedFrom, edge.FromAnchor);
+            var p2 = GetAnchorPoint(resolvedTo, edge.ToAnchor);
+            var highlighted = selection.Contains(edge.FromId) || selection.Contains(edge.ToId)
+                || selection.Contains(resolvedFrom.Id) || selection.Contains(resolvedTo.Id);
             var path = CreateBezierPath(p1, edge.FromAnchor, p2, edge.ToAnchor, isPreview: false, highlighted: highlighted);
             path.Cursor = Cursors.Hand;
-            path.ToolTip = "按右鍵可斷開連線";
+            path.ToolTip = "按右鍵可以插入節點、反轉或斷開";
 
             var menu = Ui.Menu();
+            menu.Item("在中間插入任務", "\uE710", () => InsertOnEdge(edge, p1 + (p2 - p1) / 2));
+            menu.Item("反轉方向", "\uE8AB", () => ReverseEdge(edge));
+            menu.Items.Add(new Separator());
             menu.Item("斷開連線", "\uE8CD", () =>
             {
                 board.Edges.Remove(edge);
@@ -765,13 +799,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         }
     }
 
-    static Point GetAnchorPoint(BoardNode n, string anchor) => anchor switch
-    {
-        "top" => new Point(n.X + n.Width / 2, n.Y),
-        "bottom" => new Point(n.X + n.Width / 2, n.Y + n.Height),
-        "left" => new Point(n.X, n.Y + n.Height / 2),
-        _ => new Point(n.X + n.Width, n.Y + n.Height / 2),
-    };
+    static Point GetAnchorPoint(BoardNode n, string anchor) => GetAnchorPointForRect(GetNodeDisplayRect(n), anchor);
 
     static string InferOppositeAnchor(string anchor) => anchor switch
     {
@@ -808,9 +836,17 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         };
     }
 
+    // 點點跟著畫布平移縮放
+    void PaintDots()
+    {
+        var dots = ThemeManager.CreateDotGridBrush().Clone();
+        dots.Transform = worldTransform;
+        viewport.Background = dots;
+    }
+
     public void ApplyTheme()
     {
-        viewport.Background = ThemeManager.CreateDotGridBrush();
+        PaintDots();
         MarkDirty();
         EnsureSynced();
     }
@@ -997,6 +1033,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         root.Children.Add(BuildNodeBody(node, displayTitle, isDone));
 
         var body = new Grid { Children = { root } };
+        if (node.ColorTag.Length > 0) body.Children.Insert(0, new Border { Background = ResolveGroupColors(node.ColorTag).Bg, CornerRadius = new CornerRadius(12.5), IsHitTestVisible = false });
         Ui.Corners(body, (moveX, moveY, dw, dh) =>
         {
             var w = Math.Clamp(card.Width + dw, 180, 820);
@@ -1016,6 +1053,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         Point? dragStartCanvas = null;
         var moved = false;
         var ctrl = false;
+        var released = false;
         List<(BoardNode Node, double X, double Y)> dragged = [];
         List<Rect> neighbours = [];
         card.MouseLeftButtonDown += (_, e) =>
@@ -1041,7 +1079,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
                 RenderEdges();
             }
             dragStartCanvas = ScreenToCanvas(e.GetPosition(viewport));
-            moved = false;
+            moved = released = false;
             card.CaptureMouse();
         };
         card.MouseMove += (_, e) =>
@@ -1055,10 +1093,15 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
                 moved = true;
                 if (!selection.Contains(node.Id)) selectedNodeId = node.Id;
                 if (ctrl) CloneSelectionInPlace();
-                dragged = SelectedNodes.Select(n => (n, n.X, n.Y)).ToList();
+                dragged = MovingNodes.Select(n => (n, n.X, n.Y)).ToList();
                 neighbours = VisibleOthers();
             }
-            by += SnapDrag(dragged.Select(d => new Rect(d.X + by.X, d.Y + by.Y, d.Node.Width, d.Node.Height)).Aggregate(Rect.Union), neighbours, zoom);
+            if (ctrl || HoverSubBoard(start + by, dragged.Select(d => d.Node)) == null)
+            {
+                var box = dragged.Where(d => nodeVisuals.ContainsKey(d.Node.Id))
+                    .Select(d => new Rect(new Point(d.X, d.Y) + by, GetNodeDisplayRect(d.Node).Size)).Aggregate(Rect.Union);
+                by += SnapDrag(box, neighbours, zoom);
+            }
             foreach (var (n, x, y) in dragged) (n.X, n.Y) = (x + by.X, y + by.Y);
             PlaceNodes(dragged.Select(d => d.Node));
         };
@@ -1066,6 +1109,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         {
             if (!card.IsMouseCaptured) return;
             var clicked = !moved;
+            released = true;
             card.ReleaseMouseCapture();
             if (!clicked) return;
             if (ctrl) { ToggleSelected(node.Id); return; }
@@ -1079,8 +1123,12 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
             if (dragStartCanvas == null || e.OriginalSource != card) return;
             dragStartCanvas = null;
             previewLayer.Children.Clear();
+            var into = EndHover();
             if (!moved) return;
+            if (released && into != null) { MoveIntoSubBoard(into, dragged.Select(d => d.Node).ToList()); return; }
+            var groupChanged = AssignGroupsOnDrop(dragged.Select(d => d.Node));
             SaveBoard();
+            if (groupChanged) RenderBoard();
             if (ctrl) SetStatus($"已複製 {dragged.Count} 個節點。");
         };
         card.MouseRightButtonDown += (_, _) =>
@@ -1185,8 +1233,15 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         if (node.Kind == "task")
             menu.Item("進入子白板", "\uE8A7", () => EnterChildBoard(node));
         menu.Item(node.Kind == "file" ? "開啟檔案" : "編輯內容", node.Kind == "file" ? "\uE8E5" : "\uE70F", () => EditNode(node), keys: node.Kind == "file" ? "" : "F2");
+        AddTaskMenu(menu, node, linkedTask);
+        AddColorMenu(menu, node);
+        menu.Items.Add(new Separator());
         menu.Item("複製", "\uE8C8", () => CopySelection(cut: false), keys: "Ctrl+C");
         menu.Item("建立副本", "\uF413", DuplicateSelection, keys: "Ctrl+D");
+        menu.Item("成組", "\uE8B7", CreateGroupFromSelectionOrCenter, keys: "Ctrl+G");
+        if (node.GroupId != null) menu.Item("移出群組", "\uE8A7", LeaveGroup);
+        menu.Item("收進新的子白板", "\uE8A7", PackSelectionIntoSubBoard, keys: "Ctrl+B");
+        AddMoveMenu(menu);
         if (node.Kind == "task" && linkedTask == null)
             menu.Item("加入待辦池", "\uE73A", () =>
             {
@@ -1279,14 +1334,28 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
                 || node.Content.Contains(searchQuery, StringComparison.OrdinalIgnoreCase);
 
             visual.Opacity = matched ? 1.0 : 0.32;
-            visual.BorderBrush = Ui.Res(isSelected
-                ? "Accent"
-                : matched && hasSearch ? "Green" : "CardBorder");
-            visual.BorderThickness = new Thickness(isSelected ? 2.2 : 1.4);
+            if (IsGroup(node))
+            {
+                var (_, groupBorder) = ResolveGroupColors(node.ColorTag);
+                visual.BorderBrush = isSelected
+                    ? Ui.Res("Accent")
+                    : matched && hasSearch ? Ui.Res("Green") : groupBorder;
+                visual.BorderThickness = new Thickness(isSelected ? 2.4 : node.Collapsed ? 1.8 : 1.5);
+            }
+            else
+            {
+                visual.BorderBrush = isSelected ? Ui.Res("Accent")
+                    : matched && hasSearch ? Ui.Res("Green")
+                    : node.ColorTag.Length > 0 ? ResolveGroupColors(node.ColorTag).Border : Ui.Res("CardBorder");
+                visual.BorderThickness = new Thickness(isSelected ? 2.2 : 1.4);
+            }
         }
         foreach (var (id, group) in anchorGroups)
         {
-            var show = id == selectedNodeId || id == hoveredNodeId || (isConnecting && id == connectFromId);
+            var isGroupNode = board.Nodes.FirstOrDefault(n => n.Id == id) is { } n && IsGroup(n);
+            var show = !isGroupNode
+                ? (id == selectedNodeId || id == hoveredNodeId || (isConnecting && id == connectFromId))
+                : (board.Nodes.First(n => n.Id == id).Collapsed && (id == selectedNodeId || id == hoveredNodeId || (isConnecting && id == connectFromId)));
             group.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         }
         UpdateSelectionBar();
@@ -1511,7 +1580,8 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
                 return HitTestResultBehavior.Continue;
             },
             new PointHitTestParameters(canvasPt));
-        return found;
+        // 收合的群組畫在另一層，也可以當連線的終點
+        return found ?? board.Nodes.LastOrDefault(n => IsGroup(n) && n.Collapsed && n.Id != ignoreNodeId && GetNodeDisplayRect(n).Contains(canvasPt))?.Id;
     }
 
     BoardNode SpawnChildNode(BoardNode parent, string fromAnchor, Point canvasPt, string kind, string defaultTitle)
@@ -1548,6 +1618,11 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     void EditNode(BoardNode node)
     {
+        if (IsGroup(node))
+        {
+            RenameGroup(node);
+            return;
+        }
         if (node.Kind == "file" && !string.IsNullOrWhiteSpace(node.MediaPath))
         {
             var path = AttachmentStore.ResolvePath(node.MediaPath);
@@ -1601,7 +1676,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
             {
                 Text = "目前沒有未完成任務。",
                 FontSize = 12,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x7B, 0x71, 0x91)),
+                Foreground = Ui.Res("Faint"),
                 Margin = new Thickness(4, 12, 4, 0),
             });
             return;
@@ -1611,8 +1686,8 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
             var item = new Border
             {
                 CornerRadius = new CornerRadius(10),
-                Background = new SolidColorBrush(Color.FromRgb(0x21, 0x1D, 0x2C)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(0x35, 0x2C, 0x4A)),
+                Background = Ui.Res("CardBrush"),
+                BorderBrush = Ui.Res("OutlineVariant"),
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(10, 8, 10, 8),
                 Margin = new Thickness(0, 0, 0, 6),
@@ -1622,7 +1697,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
                 {
                     Text = task.Title,
                     FontSize = 12.5,
-                    Foreground = new SolidColorBrush(Color.FromRgb(0xEC, 0xE6, 0xFA)),
+                    Foreground = Ui.Res("Text"),
                     TextWrapping = TextWrapping.Wrap,
                 },
             };

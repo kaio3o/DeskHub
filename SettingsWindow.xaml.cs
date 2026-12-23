@@ -30,6 +30,9 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         var s = Settings.Current;
         BuildThemeCards();
+        BuildAccentSwatches();
+        AccentHexBox.Text = s.AccentOverride ?? "";
+        UpdateResetAccentButton();
         NotifyBox.IsChecked = s.Notify;
         ConfirmDeleteBox.IsChecked = s.ConfirmDelete;
         WorkspaceHideOnCloseBox.IsChecked = s.WorkspaceHideOnClose;
@@ -149,6 +152,86 @@ public partial class SettingsWindow : Window
 
             ThemeGrid.Children.Add(card);
         }
+    }
+
+    static readonly string[] AccentPresets =
+    [
+        "#E6AF58", "#C6AFFA", "#FF8FA3", "#38BDF8",
+        "#2DD4BF", "#84CC16", "#FB923C", "#FB7185",
+    ];
+
+    bool suppressAccentHex;
+
+    void BuildAccentSwatches()
+    {
+        AccentSwatches.Children.Clear();
+        var current = Settings.Current.AccentOverride;
+        foreach (var hex in AccentPresets)
+        {
+            var isSelected = string.Equals(current, hex, StringComparison.OrdinalIgnoreCase);
+            var col = (Color)ColorConverter.ConvertFromString(hex);
+            var dot = new Ellipse
+            {
+                Width = isSelected ? 18 : 16,
+                Height = isSelected ? 18 : 16,
+                Fill = new SolidColorBrush(col),
+                StrokeThickness = isSelected ? 2 : 1,
+                Margin = new Thickness(0, 0, 5, 0),
+                Cursor = Cursors.Hand,
+                ToolTip = $"套用強調色 {hex}",
+            };
+            dot.SetResourceReference(Shape.StrokeProperty, isSelected ? "Text" : "OutlineVariant");
+            var picked = hex;
+            dot.MouseLeftButtonUp += (_, _) => ApplyAccentOverride(picked);
+            AccentSwatches.Children.Add(dot);
+        }
+    }
+
+    void ApplyAccentOverride(string? hex)
+    {
+        Settings.Current.AccentOverride = string.IsNullOrWhiteSpace(hex) ? null : hex.Trim().ToUpperInvariant();
+        Settings.Current.Save();
+
+        suppressAccentHex = true;
+        AccentHexBox.Text = Settings.Current.AccentOverride ?? "";
+        suppressAccentHex = false;
+
+        App.ApplyTheme(ThemeManager.Current.Id);
+        BuildThemeCards();
+        BuildAccentSwatches();
+        UpdateResetAccentButton();
+    }
+
+    void AccentHexChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!ready || suppressAccentHex) return;
+        var text = AccentHexBox.Text.Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            Settings.Current.AccentOverride = null;
+            Settings.Current.Save();
+            App.ApplyTheme(ThemeManager.Current.Id);
+            BuildThemeCards();
+            BuildAccentSwatches();
+            UpdateResetAccentButton();
+            return;
+        }
+        if (text.Length == 7 && text.StartsWith('#') && ThemeManager.TryParseColor(text, out _))
+        {
+            Settings.Current.AccentOverride = text.ToUpperInvariant();
+            Settings.Current.Save();
+            App.ApplyTheme(ThemeManager.Current.Id);
+            BuildThemeCards();
+            BuildAccentSwatches();
+            UpdateResetAccentButton();
+        }
+    }
+
+    void ResetAccentClick(object sender, RoutedEventArgs e) => ApplyAccentOverride(null);
+
+    void UpdateResetAccentButton()
+    {
+        ResetAccentBtn.IsEnabled = !string.IsNullOrWhiteSpace(Settings.Current.AccentOverride);
     }
 
     void OptionClick(object sender, RoutedEventArgs e)

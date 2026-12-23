@@ -324,6 +324,16 @@ public partial class App : Application
                     && testDict.Contains("Text")
                     && testDict.Contains("Accent")
                     && testDict.Contains("RootCornerRadius");
+                // 強調色不論預設、自訂或誤填透明，都要看得清楚
+                foreach (var hex in new[] { null, "#E6AF58", "#C6AFFA", "#1A1326", "#00FFFFFF" })
+                {
+                    theme.ApplyResources(testDict);
+                    ThemeManager.ApplyAccent(testDict, hex);
+                    var accent = ((SolidColorBrush)testDict["Accent"]).Color;
+                    themeOk &= accent.A == 255
+                        && ThemeManager.Contrast(accent, ((SolidColorBrush)testDict["DialogPanel"]).Color) >= 4.5
+                        && ThemeManager.Contrast(accent, ((SolidColorBrush)testDict["AccentText"]).Color) >= 4;
+                }
             }
 
             return loaded && reopened && old && kept && oldNotesOk && cycleOk && alignOk && noteTaskOk && parsedOk && topoOk && gcal && quick && themeOk;

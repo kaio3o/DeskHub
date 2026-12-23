@@ -26,6 +26,17 @@
           <TextBlock Text="外觀主題與樣式（9 款）" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
         </DockPanel>
         <UniformGrid x:Name="ThemeGrid" Columns="3"/>
+        <Border BorderBrush="{DynamicResource Divider}" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,10,0,0">
+          <DockPanel LastChildFill="False">
+            <TextBlock Text="強調色" FontSize="12" Foreground="{DynamicResource Subtle}" VerticalAlignment="Center" Margin="0,0,10,0" DockPanel.Dock="Left"/>
+            <StackPanel x:Name="AccentSwatches" Orientation="Horizontal" VerticalAlignment="Center" DockPanel.Dock="Left"/>
+            <Button x:Name="ResetAccentBtn" DockPanel.Dock="Right" Content="重設預設" Click="ResetAccentClick"
+                    MinHeight="26" Padding="8,2" Margin="6,0,0,0" FontSize="11.5"/>
+            <TextBox x:Name="AccentHexBox" DockPanel.Dock="Right" Width="82" MinHeight="26" Padding="6,3"
+                     FontSize="11.5" Tag="#E6AF58" TextChanged="AccentHexChanged"
+                     ToolTip="輸入自訂十六進位色碼，例如 #38BDF8" AutomationProperties.Name="自訂主題強調色"/>
+          </DockPanel>
+        </Border>
       </StackPanel>
     </Border>
 

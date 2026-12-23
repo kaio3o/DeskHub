@@ -121,7 +121,12 @@ static class Ui
         return border;
     }
 
-    public static Border Separator() => new() { Width = 1, Height = 18, Background = Res("OutlineVariant"), Margin = new Thickness(6, 0, 6, 0) };
+    public static Border Separator()
+    {
+        var line = new Border { Width = 1, Height = 18, Margin = new Thickness(6, 0, 6, 0) };
+        line.SetResourceReference(Border.BackgroundProperty, "OutlineVariant");
+        return line;
+    }
 
     // 四個角落的隱形縮放區：滑鼠移過去變成縮放游標，拖曳就改大小。resize 收到（左緣是否跟著動、上緣是否跟著動、寬變化、高變化）。
     public static void Corners(Grid host, Action<double, double, double, double> resize, Action done)
@@ -150,7 +155,7 @@ static class Ui
         return menu;
     }
 
-    public static MenuItem Item(this ContextMenu menu, string text, string glyph, Action onClick, bool danger = false, string keys = "")
+    public static MenuItem Item(this ItemsControl menu, string text, string glyph, Action onClick, bool danger = false, string keys = "")
     {
         var color = Res(danger ? "Error" : "Text");
         var item = new MenuItem { Header = text, Foreground = color, Icon = Glyph(glyph, 14, danger ? color : null), InputGestureText = keys };
