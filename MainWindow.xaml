@@ -173,7 +173,7 @@
                 </Button>
                 <Popup x:Name="DuePopup" PlacementTarget="{Binding ElementName=DueButton}" Placement="Top" StaysOpen="False"
                        AllowsTransparency="True" VerticalOffset="-6">
-                  <Calendar x:Name="DueCalendar" SelectedDatesChanged="DueCalendarPicked" FirstDayOfWeek="Monday"/>
+                  <Calendar x:Name="DueCalendar" SelectedDatesChanged="DueCalendarPicked" PreviewMouseUp="DueCalendarMouseUp" FirstDayOfWeek="Monday"/>
                 </Popup>
               </Grid>
               <Button Click="EventTokenClick" Margin="6,0,0,0" Padding="7,4" MinHeight="32" MinWidth="32"

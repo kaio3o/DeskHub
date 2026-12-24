@@ -113,7 +113,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.Children.Add(new StackPanel { Children = { boardTabsPanel, breadcrumbPanel }, HorizontalAlignment = HorizontalAlignment.Left });
 
-        searchBox.ToolTip = "輸入標題或內容，按 Enter 移到該節點";
+        searchBox.ToolTip = "輸入標題或內容，按 Enter 移到下一個符合的節點";
         searchBox.TextChanged += (_, _) =>
         {
             searchQuery = searchBox.Text.Trim();
@@ -123,14 +123,15 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         {
             if (e.Key == Key.Enter && !string.IsNullOrEmpty(searchQuery))
             {
-                var hit = board.Nodes.FirstOrDefault(n =>
-                    n.Title.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ||
-                    n.Content.Contains(searchQuery, StringComparison.OrdinalIgnoreCase));
-                if (hit == null) { SetStatus($"找不到「{searchQuery}」。"); return; }
+                var hits = board.Nodes.Where(MatchesSearch).ToList();
+                if (hits.Count == 0) { SetStatus($"找不到「{searchQuery}」。"); return; }
+                var at = (hits.FindIndex(n => n.Id == selectedNodeId) + 1) % hits.Count; // 從目前選取的往下找，到底繞回第一筆
+                var hit = hits[at];
                 Reveal(hit);
                 selectedNodeId = hit.Id;
                 CenterOnNode(hit);
                 UpdateSelectionAndAnchors();
+                SetStatus($"{at + 1} / {hits.Count}");
             }
         };
         var icon = Ui.Glyph("\uE721", 13);
@@ -140,6 +141,14 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         Grid.SetColumn(search, 1);
         bar.Children.Add(search);
         return bar;
+    }
+
+    // 連動任務的節點以任務的標題與備註為準，和卡片上看到的一致。
+    bool MatchesSearch(BoardNode node)
+    {
+        var task = TaskOf(node);
+        return (task?.Title ?? node.Title).Contains(searchQuery, StringComparison.OrdinalIgnoreCase)
+            || (task?.Note ?? node.Content).Contains(searchQuery, StringComparison.OrdinalIgnoreCase);
     }
 
     UIElement BuildDock()
@@ -1007,7 +1016,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
             root.Children.Add(footer);
         }
 
-        root.Children.Add(BuildNodeBody(node, displayTitle, isDone));
+        root.Children.Add(BuildNodeBody(node, displayTitle, linkedTask?.Note ?? node.Content, isDone));
 
         var body = new Grid { Children = { root } };
         if (node.ColorTag.Length > 0) body.Children.Insert(0, new Border { Background = ResolveGroupColors(node.ColorTag).Bg, CornerRadius = new CornerRadius(12.5), IsHitTestVisible = false });
@@ -1120,7 +1129,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         return card;
     }
 
-    UIElement BuildNodeBody(BoardNode node, string displayTitle, bool isDone)
+    UIElement BuildNodeBody(BoardNode node, string displayTitle, string content, bool isDone)
     {
         if (node.Kind == "image" && !string.IsNullOrWhiteSpace(node.MediaPath))
         {
@@ -1188,11 +1197,11 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
                 Margin = new Thickness(0, 5, 0, 0),
             });
         }
-        else if (!string.IsNullOrWhiteSpace(node.Content))
+        else if (!string.IsNullOrWhiteSpace(content))
         {
             stack.Children.Add(new TextBlock
             {
-                Text = node.Content,
+                Text = content,
                 FontSize = 11.5,
                 Foreground = Ui.Res("Subtle"),
                 TextWrapping = TextWrapping.Wrap,
@@ -1306,9 +1315,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         {
             if (!nodeVisuals.TryGetValue(node.Id, out var visual)) continue;
             var isSelected = selection.Contains(node.Id) || node.Id == connectTargetId;
-            var matched = !hasSearch
-                || node.Title.Contains(searchQuery, StringComparison.OrdinalIgnoreCase)
-                || node.Content.Contains(searchQuery, StringComparison.OrdinalIgnoreCase);
+            var matched = !hasSearch || MatchesSearch(node);
 
             visual.Opacity = matched ? 1.0 : 0.32;
             if (IsGroup(node))
@@ -1613,7 +1620,8 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
             ? Hub.Tasks.FirstOrDefault(t => t.Id == node.LinkedTaskId)
             : null;
         var initialTitle = linkedTask != null ? linkedTask.Title : node.Title;
-        var result = PromptNodeEdit(initialTitle, node.Content);
+        var initialContent = linkedTask != null ? linkedTask.Note : node.Content;
+        var result = PromptNodeEdit(initialTitle, initialContent);
         if (result == null) return;
         node.Title = result.Value.title.Trim();
         node.Content = result.Value.content.Trim();

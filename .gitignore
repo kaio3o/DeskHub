@@ -6,6 +6,7 @@ DeskHub/
 *.zip
 .vs/
 *.user
+*_wpftmp.csproj
 # 登入資料絕不進版控
 *token*
 client_secret*.json

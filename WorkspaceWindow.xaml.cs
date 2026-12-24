@@ -348,6 +348,7 @@ public partial class WorkspaceWindow : Window
     {
         SavePlacement();
         boardView?.FlushSave();
+        Hub.Save();
 
         if (!forceClosing && Settings.Current.WorkspaceHideOnClose)
         {

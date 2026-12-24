@@ -71,7 +71,6 @@ public partial class MainWindow : Window
 
         Hub.Changed += Render;
         GoogleCalendarService.StateChanged += RenderGooglePill;
-        SplitOldNotes();
         Render();
         RenderNotes();
         ShowHint(null);
@@ -287,7 +286,7 @@ public partial class MainWindow : Window
     static List<DayMark> MarksFor(DateTime day)
     {
         var marks = new List<DayMark>();
-        foreach (var ev in Hub.GoogleEvents.Where(e => e.DeskHubTaskId == null && e.OccursOn(day)).OrderBy(e => !e.IsAllDay).ThenBy(e => e.Start))
+        foreach (var ev in Hub.EventsOn(day))
             marks.Add(new DayMark(Palette.Event(ev), "行程", ev.IsAllDay ? "全天" : $"{ev.Start:HH:mm}-{ev.End:HH:mm}", ev.Title, 0));
         foreach (var t in Hub.Tasks.Where(t => t.DueDate?.Date == day))
         {
@@ -384,7 +383,7 @@ public partial class MainWindow : Window
         {
             if (TaskFrom(e) is not TodoTask task) return;
             task.DueDate = day;
-            Hub.Commit();
+            Hub.Commit(ChangeSource.Tasks);
             ShowHint($"「{task.Title}」截止日改為 {day:M月d日}");
         };
         return box;
@@ -475,10 +474,7 @@ public partial class MainWindow : Window
 
         EventsPanel.Children.Clear();
         EventsScroll.ScrollToHorizontalOffset(0);
-        var events = Hub.GoogleEvents
-            .Where(e => e.DeskHubTaskId == null && e.OccursOn(selectedDay))
-            .OrderBy(e => !e.IsAllDay).ThenBy(e => e.Start)
-            .ToList();
+        var events = Hub.EventsOn(selectedDay).ToList();
         if (events.Count == 0)
         {
             EventsPanel.Children.Add(new TextBlock
@@ -617,7 +613,7 @@ public partial class MainWindow : Window
                 if (TaskFrom(e) is not TodoTask task) return;
                 task.InBacklog = false;
                 task.SetColumn(col);
-                Hub.Commit();
+                Hub.Commit(ChangeSource.Tasks);
             };
             Grid.SetColumn(border, c);
             columns[c] = border;
@@ -643,7 +639,9 @@ public partial class MainWindow : Window
             if (tasks.Count == 0)
                 columnLists[c].Children.Add(new TextBlock
                 {
-                    Text = c == 2 ? "今天還沒完成任何項目" : "拖曳卡片到這裡",
+                    Text = c == 2 ? "今天還沒完成任何項目\n過往完成請到工作站看板查看" : "拖曳卡片到這裡",
+                    TextAlignment = TextAlignment.Center,
+                    TextWrapping = TextWrapping.Wrap,
                     Foreground = Res("Faint"),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Margin = new Thickness(0, 24, 0, 0),
@@ -671,7 +669,7 @@ public partial class MainWindow : Window
             title.FontWeight = FontWeights.SemiBold;
             title.TextDecorations = TextDecorations.Strikethrough;
             var check = new CheckBox { IsChecked = true, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 10, 0), ToolTip = "取消完成" };
-            check.Click += (_, _) => { task.SetColumn(0); Hub.Commit(); };
+            check.Click += (_, _) => { task.SetColumn(0); Hub.Commit(ChangeSource.Tasks); };
             var row = new DockPanel();
             DockPanel.SetDock(check, Dock.Left);
             row.Children.Add(check);
@@ -770,12 +768,12 @@ public partial class MainWindow : Window
             item.Click += (_, _) => act();
             menu.Items.Add(item);
         }
-        if (task.InBacklog) Add("移到待處理", () => { task.InBacklog = false; task.SetColumn(0); Hub.Commit(); });
-        else Add("移回待辦池", () => { task.InBacklog = true; task.SetColumn(0); Hub.Commit(); });
+        if (task.InBacklog) Add("移到待處理", () => { task.InBacklog = false; task.SetColumn(0); Hub.Commit(ChangeSource.Tasks); });
+        else Add("移回待辦池", () => { task.InBacklog = true; task.SetColumn(0); Hub.Commit(ChangeSource.Tasks); });
         menu.Items.Add(new Separator());
-        Add("截止日設為今天", () => { task.DueDate = DateTime.Today; Hub.Commit(); });
-        Add("截止日設為明天", () => { task.DueDate = DateTime.Today.AddDays(1); Hub.Commit(); });
-        if (task.DueDate.HasValue) Add("清除截止日", () => { task.DueDate = null; Hub.Commit(); });
+        Add("截止日設為今天", () => { task.DueDate = DateTime.Today; Hub.Commit(ChangeSource.Tasks); });
+        Add("截止日設為明天", () => { task.DueDate = DateTime.Today.AddDays(1); Hub.Commit(ChangeSource.Tasks); });
+        if (task.DueDate.HasValue) Add("清除截止日", () => { task.DueDate = null; Hub.Commit(ChangeSource.Tasks); });
         menu.Items.Add(new Separator());
         Add("重新命名", () => BeginRename(element, task, title));
         Add("刪除", () =>
@@ -783,7 +781,7 @@ public partial class MainWindow : Window
             if (Settings.Current.ConfirmDelete && !Dialogs.Confirm(this, "刪除任務", $"「{task.Title}」會被刪除，無法復原。")) return;
             Hub.QueueGoogleDelete(task);
             Hub.Tasks.Remove(task);
-            Hub.Commit();
+            Hub.Commit(ChangeSource.Tasks);
         });
         return menu;
     }
@@ -812,7 +810,7 @@ public partial class MainWindow : Window
             if (save && box.Text.Trim() is { Length: > 0 } text && text != task.Title)
             {
                 task.Title = text;
-                Hub.Commit();
+                Hub.Commit(ChangeSource.Tasks);
             }
             else Hub.Refresh();
         }
@@ -887,7 +885,7 @@ public partial class MainWindow : Window
         task.InBacklog = true;
         task.SetColumn(0);
         showNotes = false;
-        Hub.Commit();
+        Hub.Commit(ChangeSource.Tasks);
     }
 
     void BacklogTabClick(object sender, MouseButtonEventArgs e)
@@ -929,29 +927,6 @@ public partial class MainWindow : Window
     TextBox? noteEditor;
 
     static IEnumerable<NoteItem> NoteOrder => Hub.Notes.OrderBy(n => n.CreatedAt);
-
-    static string CleanLine(string line)
-    {
-        line = line.Trim();
-        return line.StartsWith("- ") || line.StartsWith("* ") || line.StartsWith("• ") ? line[2..].Trim() : line;
-    }
-
-    // Older versions kept a whole page in one note; split those into one note per line.
-    static void SplitOldNotes()
-    {
-        var changed = false;
-        foreach (var note in Hub.Notes.ToList())
-        {
-            if (note.HasBoardPosition) continue; // 便利貼本來就可以寫很多行，不能拆
-            var lines = note.Content.Replace("\r", "").Split('\n').Select(CleanLine).Where(l => l.Length > 0).ToList();
-            if (lines is [var only] && only == note.Content) continue;
-            var at = Hub.Notes.IndexOf(note);
-            Hub.Notes.RemoveAt(at);
-            Hub.Notes.InsertRange(at, lines.Select((l, i) => new NoteItem { Content = l, CreatedAt = note.CreatedAt.AddMilliseconds(i) }));
-            changed = true;
-        }
-        if (changed) Hub.Save();
-    }
 
     void NotesHostSized(object sender, SizeChangedEventArgs e) => RenderNotes();
 
@@ -1209,7 +1184,7 @@ public partial class MainWindow : Window
         if (note.ToTask() is not TodoTask task) return;
         Hub.Tasks.Add(task);
         Hub.Notes.Remove(note);
-        Hub.Commit();
+        Hub.Commit(); // 任務和隨手記都變了，便利貼也要重畫
         RenderNotes();
         ShowHint($"已把「{task.Title}」加進待辦池");
     }
@@ -1420,6 +1395,15 @@ public partial class MainWindow : Window
         if (DueCalendar.SelectedDate is not DateTime d) return;
         DuePopup.IsOpen = false;
         SetToken('!', $"!{d:M/d}");
+        Dispatcher.BeginInvoke(ReleaseCalendar); // 選好就關掉彈窗，月曆可能收不到放開滑鼠的事件
+    }
+
+    void DueCalendarMouseUp(object sender, MouseButtonEventArgs e) => ReleaseCalendar();
+
+    // Calendar 會抓著滑鼠不放，下一次點擊會失效
+    static void ReleaseCalendar()
+    {
+        if (Mouse.Captured is CalendarItem) Mouse.Capture(null);
     }
 
     void EventTokenClick(object sender, RoutedEventArgs e) => SetToken('@', "@");
@@ -1462,7 +1446,7 @@ public partial class MainWindow : Window
         Hub.Tasks.Add(task);
         InputBox.Clear();
         if (entry.Backlog) showNotes = false;
-        Hub.Commit();
+        Hub.Commit(ChangeSource.Tasks);
         ShowHint(entry.Backlog ? $"已加入待辦池：{entry.Title}" : $"已新增：{entry.Title}");
     }
 

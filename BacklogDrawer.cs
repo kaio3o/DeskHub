@@ -11,7 +11,7 @@ sealed partial class CanvasBoardView
 {
     readonly StackPanel backlogDrawerList = new() { Margin = new Thickness(0, 0, 6, 0) };
     readonly TextBlock backlogCount = new() { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 1, 0, 0) };
-    readonly TextBox backlogInput = new() { Tag = "新增待辦，按 Enter 加入", FontSize = 13, Margin = new Thickness(2, 0, 2, 12) };
+    readonly TextBox backlogInput = new() { Tag = "新增待辦，可加 !日期 #進行中", ToolTip = "按 Enter 加入，語法和桌面層的輸入列相同", FontSize = 13, Margin = new Thickness(2, 0, 2, 12) };
     readonly Border backlogDrawer;
     Button backlogButton = null!;
     Point? backlogPress;
@@ -61,10 +61,30 @@ sealed partial class CanvasBoardView
         Motion.Slide(backlogDrawer, -32, 0);
     }
 
-    void AddToBacklog()
+    async void AddToBacklog()
     {
-        if (backlogInput.Text.Trim() is not { Length: > 0 } title) return;
-        var task = new TodoTask { Title = title, InBacklog = true };
+        if (backlogInput.Text.Trim().Length == 0) return;
+        var entry = QuickEntry.Parse("#待辦池 " + backlogInput.Text); // 這裡預設進待辦池，後面打的 # 會蓋過它
+        if (entry.Title.Length == 0) { SetStatus("請先輸入內容。"); return; }
+        if (entry.Note)
+        {
+            Hub.Notes.Add(new NoteItem { Content = entry.Title });
+            backlogInput.Clear();
+            Hub.Commit(ChangeSource.Notes, triggerSync: false);
+            SetStatus($"已記下「{entry.Title}」。");
+            return;
+        }
+        if (entry.IsEvent)
+        {
+            backlogInput.IsEnabled = false;
+            var (ok, message) = await GoogleCalendarService.CreateEventAsync(entry.Title, entry.EventStart!.Value, entry.EventEnd!.Value);
+            backlogInput.IsEnabled = true;
+            if (ok) backlogInput.Clear();
+            SetStatus(ok ? $"已新增行程「{entry.Title}」。" : message);
+            return;
+        }
+        var task = new TodoTask { Title = entry.Title, DueDate = entry.Due, InBacklog = entry.Backlog };
+        task.SetColumn(entry.Column);
         Hub.Tasks.Add(task);
         backlogInput.Clear();
         Hub.Commit(ChangeSource.Tasks);

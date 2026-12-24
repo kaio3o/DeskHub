@@ -32,7 +32,7 @@
                   Panel.ZIndex="10" shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Button Style="{StaticResource WsCaption}" Content="&#xE921;" ToolTip="最小化" Click="MinimizeClick"/>
         <Button x:Name="MaxRestoreBtn" Style="{StaticResource WsCaption}" Content="&#xE922;" ToolTip="最大化" Click="MaxRestoreClick"/>
-        <Button Style="{StaticResource WsCaption}" Content="&#xE8BB;" ToolTip="關閉" Background="{DynamicResource Error}" Click="CloseWindowClick"/>
+        <Button Style="{StaticResource WsCaptionClose}" Content="&#xE8BB;" ToolTip="關閉" Click="CloseWindowClick"/>
       </StackPanel>
     </Grid>
 

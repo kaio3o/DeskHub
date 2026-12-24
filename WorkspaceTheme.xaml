@@ -224,11 +224,21 @@
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Bd" Property="Opacity" Value="1"/>
-              <Setter Property="Foreground" Value="#FFFFFF"/>
+              <Setter Property="Foreground" Value="{DynamicResource Text}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value>
     </Setter>
+  </Style>
+
+  <!-- 關閉鈕的底是紅色，任何主題都用白字 -->
+  <Style x:Key="WsCaptionClose" TargetType="Button" BasedOn="{StaticResource WsCaption}">
+    <Setter Property="Background" Value="{DynamicResource Error}"/>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True">
+        <Setter Property="Foreground" Value="#FFFFFF"/>
+      </Trigger>
+    </Style.Triggers>
   </Style>
 </ResourceDictionary>

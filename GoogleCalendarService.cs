@@ -234,7 +234,7 @@ static class GoogleCalendarService
             Settings.Current.GoogleLastSyncAt = DateTime.Now;
             Settings.Current.Save();
             LastError = "";
-            Application.Current?.Dispatcher.Invoke(() => Hub.Commit(triggerSync: false));
+            Application.Current?.Dispatcher.Invoke(() => Hub.Commit(ChangeSource.Sync, triggerSync: false));
             return true;
         }
         catch (Exception ex)
@@ -271,7 +271,7 @@ static class GoogleCalendarService
             Settings.Current.GoogleLastSyncAt = DateTime.Now;
             Settings.Current.Save();
             LastError = "";
-            Application.Current?.Dispatcher.Invoke(() => Hub.Commit(triggerSync: false));
+            Application.Current?.Dispatcher.Invoke(() => Hub.Commit(ChangeSource.Sync, triggerSync: false));
             return true;
         }
         catch (Exception ex)
@@ -326,7 +326,7 @@ static class GoogleCalendarService
             Application.Current?.Dispatcher.Invoke(() =>
             {
                 Hub.GoogleEvents.Add(ev);
-                Hub.Commit(triggerSync: false);
+                Hub.Commit(ChangeSource.GoogleEvents, triggerSync: false);
             });
             return (true, "");
         }

@@ -1,5 +1,7 @@
 # DeskHub 架構（C# WPF / .NET 10）
 
+> **僅供歷史參考。** 這是 2026 年 12 月初的設計構想，部分內容已和目前做法不同。現況請看 [README](../README.md)。
+
 獨立 app，不改 KuroCat；靈動島用 Islet 的修改版（Atoll 已棄用）。不寫手機 app、不架伺服器。
 
 > 2026-12-07：同步暫停。代辦先存本機 `todo.json`，下面「登入」「代辦」與第 0 步等恢復同步時再用。Microsoft 版實作在 commit fabd23e。

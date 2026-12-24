@@ -49,14 +49,14 @@ sealed class TrayIcon : IDisposable
         notify = new Forms.NotifyIcon
         {
             Icon = icon,
-            Text = "DeskHub（點此開啟設定）",
+            Text = "DeskHub（點此開啟工作站）",
             ContextMenuStrip = menu,
             Visible = true,
         };
         notify.MouseClick += (_, e) =>
         {
             if (e.Button == Forms.MouseButtons.Left)
-                app.Dispatcher.Invoke(SettingsWindow.Open);
+                app.Dispatcher.Invoke(() => WorkspaceWindow.Open());
         };
     }
 

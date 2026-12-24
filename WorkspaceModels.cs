@@ -75,6 +75,10 @@ sealed class BoardData
                 if (edge.FromId == current && visited.Add(edge.ToId))
                     queue.Enqueue(edge.ToId);
             }
+            // 收合的群組在畫面上是一張卡片，藏在裡面的節點跟著它走
+            if (Nodes.Any(n => n.Id == current && n.Kind == "group" && n.Collapsed))
+                foreach (var member in Nodes.Where(n => n.GroupId == current && visited.Add(n.Id)))
+                    queue.Enqueue(member.Id);
         }
         return visited;
     }

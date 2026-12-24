@@ -57,7 +57,8 @@ static class Hub
         if (!s.GoogleShowEvents) return [];
         return GoogleEvents
             .Where(e => string.IsNullOrEmpty(e.DeskHubTaskId) && e.OccursOn(day)
-                && (s.GoogleVisibleCalendarIds.Count == 0 || s.GoogleVisibleCalendarIds.Contains(e.CalendarId)))
+                && (s.GoogleVisibleCalendarIds.Count == 0 || s.GoogleVisibleCalendarIds.Contains(e.CalendarId)
+                    || e.CalendarId == "primary")) // 剛新增的行程可能還記成 primary，下次同步才會換成真正的日曆 ID
             .OrderBy(e => !e.IsAllDay).ThenBy(e => e.Start.TimeOfDay);
     }
 

@@ -31,6 +31,7 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
     bool dirty = true;
     bool committing; // 自己改的不必整面重畫，否則正在編輯的紙條會被換掉
     int topZIndex = 1;
+    readonly System.Windows.Threading.DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
 
     public StickyBoardView()
     {
@@ -61,6 +62,7 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         root.Children.Add(boardHost);
 
         Content = root;
+        saveTimer.Tick += (_, _) => { saveTimer.Stop(); Hub.Save(); };
         EnsureSynced();
     }
 
@@ -330,8 +332,10 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         card.MouseLeave += (_, _) => ShowBar();
         bar.IsKeyboardFocusWithinChanged += (_, _) => ShowBar();
 
-        title.TextChanged += (_, _) => note.Title = title.Text;
-        editor.TextChanged += (_, _) => note.Content = editor.Text;
+        // 打字途中只存檔；通知其他畫面等離開紙條時再做
+        void SaveSoon() { saveTimer.Stop(); saveTimer.Start(); }
+        title.TextChanged += (_, _) => { note.Title = title.Text; SaveSoon(); };
+        editor.TextChanged += (_, _) => { note.Content = editor.Text; SaveSoon(); };
         title.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { editor.Focus(); e.Handled = true; } };
         card.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { Keyboard.ClearFocus(); e.Handled = true; } };
         var before = (note.Title, note.Content);

@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
 using System.Security;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace DeskHub;
@@ -17,6 +19,7 @@ public partial class SettingsWindow : Window
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     static SettingsWindow? open;
     readonly bool ready;
+    readonly DispatcherTimer credSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
 
     public static void Open()
     {
@@ -51,8 +54,12 @@ public partial class SettingsWindow : Window
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey))
             StartupBox.IsChecked = run?.GetValue("DeskHub") != null;
 
+        credSaveTimer.Tick += (_, _) => { credSaveTimer.Stop(); Settings.Current.Save(); };
+        VersionText.Text = $"目前版本 {Updater.Current.ToString(3)}";
+        UpdateBtn.IsEnabled = !Updating;
         Closed += (_, _) =>
         {
+            if (credSaveTimer.IsEnabled) { credSaveTimer.Stop(); Settings.Current.Save(); }
             GoogleCalendarService.StateChanged -= OnGoogleStateChanged;
             open = null;
         };
@@ -266,6 +273,40 @@ public partial class SettingsWindow : Window
         Process.Start(new ProcessStartInfo("explorer.exe", Settings.Dir) { UseShellExecute = true });
     }
 
+    // 下載途中關掉設定視窗，更新仍會繼續
+    internal static bool Updating { get; private set; }
+
+    async void UpdateClick(object sender, RoutedEventArgs e)
+    {
+        Updating = true;
+        UpdateBtn.IsEnabled = false;
+        Message.Text = "";
+        VersionText.Text = "正在檢查更新…";
+        var status = $"目前版本 {Updater.Current.ToString(3)}";
+        try
+        {
+            if (await Updater.CheckAsync() is not { } update)
+            {
+                status += "，已是最新版本";
+                return;
+            }
+            if (!Dialogs.Show(this, $"有新版本 {update.Version}", Dialogs.Text("下載完成後，DeskHub 會自動重新啟動。任務、隨手記和設定都會保留。"), "更新")) return;
+            await Updater.DownloadAndLaunchAsync(update, new Progress<int>(p => VersionText.Text = $"正在下載 {update.Version}… {p}%"));
+            App.Quit();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or UnauthorizedAccessException
+            or InvalidDataException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception)
+        {
+            Message.Text = "更新失敗：" + ex.Message;
+        }
+        finally
+        {
+            Updating = false;
+            UpdateBtn.IsEnabled = true;
+            VersionText.Text = status;
+        }
+    }
+
     void CloseClick(object sender, RoutedEventArgs e) => Close();
 
     void QuitClick(object sender, RoutedEventArgs e) => App.Quit();
@@ -364,6 +405,7 @@ public partial class SettingsWindow : Window
                 if (box.IsChecked == true) Settings.Current.GoogleVisibleCalendarIds.Add(calId);
                 else Settings.Current.GoogleVisibleCalendarIds.Remove(calId);
                 Settings.Current.Save();
+                Hub.Refresh(ChangeSource.GoogleEvents);
                 if (GoogleCalendarService.IsConnected)
                     await GoogleCalendarService.SyncAllAsync();
             };
@@ -386,7 +428,8 @@ public partial class SettingsWindow : Window
         }
         Settings.Current.GoogleClientId = GoogleClientIdBox.Text.Trim();
         Settings.Current.GoogleClientSecret = GoogleClientSecretBox.Text.Trim();
-        Settings.Current.Save();
+        credSaveTimer.Stop();
+        credSaveTimer.Start();
     }
 
     void ImportGoogleJsonClick(object sender, RoutedEventArgs e)
@@ -425,6 +468,7 @@ public partial class SettingsWindow : Window
     {
         if (GoogleCalendarService.IsConnected)
         {
+            if (!Dialogs.Confirm(this, "中斷 Google 連結", "這台電腦上的登入憑證和行程快取會刪除，要再使用得重新授權。Google 日曆上的資料不受影響。", "中斷連結")) return;
             GoogleCalendarService.Disconnect();
             RefreshGoogleUi();
             return;

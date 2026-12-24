@@ -16,7 +16,7 @@
 
     <ScrollViewer MaxHeight="540" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0" local:Motion.SmoothWheel="True">
       <StackPanel>
-        <!-- 分頁 1：外觀與主題樣式 -->
+        <!-- 外觀與主題樣式 -->
     <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
             BorderThickness="1" CornerRadius="{DynamicResource CardCornerRadius}" Padding="14,12" Margin="0,0,0,10">
       <StackPanel>
@@ -40,7 +40,7 @@
       </StackPanel>
     </Border>
 
-    <!-- 分頁 3：Google 日曆串接 -->
+    <!-- Google 日曆串接 -->
     <StackPanel>
       <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
               BorderThickness="1" CornerRadius="{DynamicResource CardCornerRadius}" Padding="14,12">
@@ -94,7 +94,7 @@
       </Border>
     </StackPanel>
 
-    <!-- 分頁 4：系統與資料 -->
+    <!-- 系統與資料 -->
     <StackPanel Margin="0,10,0,0">
       <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
               BorderThickness="1" CornerRadius="{DynamicResource CardCornerRadius}" Padding="14,12">
@@ -110,6 +110,10 @@
           <DockPanel Margin="0,12,0,0" LastChildFill="False">
             <TextBlock Text="資料存於本機 JSON 檔案" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>
             <Button DockPanel.Dock="Right" Content="開啟資料夾" Click="OpenFolderClick" MinHeight="28" Padding="10,2"/>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0" LastChildFill="False">
+            <TextBlock x:Name="VersionText" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>
+            <Button x:Name="UpdateBtn" DockPanel.Dock="Right" Content="檢查更新" Click="UpdateClick" MinHeight="28" Padding="10,2"/>
           </DockPanel>
         </StackPanel>
       </Border>

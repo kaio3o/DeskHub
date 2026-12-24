@@ -205,7 +205,9 @@ static class Reminders
         if (!Settings.Current.Notify) return;
         var now = DateTime.Now;
 
-        foreach (var ev in Hub.GoogleEvents.Where(e => !e.IsAllDay && e.DeskHubTaskId == null && e.Start > now && e.Start <= now.AddMinutes(10)).ToList())
+        // 接近午夜時，十分鐘內開始的行程可能在明天
+        var upcoming = Hub.EventsOn(now.Date).Concat(Hub.EventsOn(now.AddMinutes(10).Date));
+        foreach (var ev in upcoming.Where(e => !e.IsAllDay && e.Start > now && e.Start <= now.AddMinutes(10)).ToList())
         {
             if (!sent.Add($"{ev.Id}@{ev.Start.Ticks}")) continue;
             var minutes = Math.Max(1, (int)Math.Ceiling((ev.Start - now).TotalMinutes));

@@ -25,11 +25,13 @@ public partial class App : Application
             CaptureScreenshots(e.Args[shotIdx + 1]);
             return;
         }
+        if (Updater.TryApply(e.Args)) { Shutdown(); return; }
         single = new Mutex(true, "DeskHub.single", out var first);
         if (!first) { Shutdown(); return; }
         SetCurrentProcessExplicitAppUserModelID("DeskHub.App"); // 工作列改用視窗自己的圖示，不用捷徑的舊快取
         ThemeManager.ApplyCurrent();
         ShowMain();
+        _ = Updater.CleanUpAsync();
     }
 
     MainWindow main = null!;
@@ -266,6 +268,17 @@ public partial class App : Application
             var cycleSubtree = cycleBoard.GetSubtreeNodeIds("A");
             var cycleOk = cycleSubtree.Count == 3 && cycleSubtree.Contains("A") && cycleSubtree.Contains("B") && cycleSubtree.Contains("C");
 
+            // 連同下游移除：收合的群組要帶走裡面的節點和它們的下游，展開的不帶
+            BoardNode group = new() { Id = "G", Kind = "group", Collapsed = true };
+            var groupBoard = new BoardData
+            {
+                Nodes = [new BoardNode { Id = "A" }, group, new BoardNode { Id = "M", GroupId = "G" }, new BoardNode { Id = "D" }, new BoardNode { Id = "X" }],
+                Edges = [new BoardEdge { FromId = "A", ToId = "G" }, new BoardEdge { FromId = "M", ToId = "D" }],
+            };
+            cycleOk &= groupBoard.GetSubtreeNodeIds("A").SetEquals(["A", "G", "M", "D"]);
+            group.Collapsed = false;
+            cycleOk &= groupBoard.GetSubtreeNodeIds("A").SetEquals(["A", "G"]);
+
             // 對齊與均分
             BoardNode At(double x, double y, double w) => new() { X = x, Y = y, Width = w, Height = 100 };
             BoardNode[] trio = [At(0, 0, 100), At(130, 30, 200), At(600, 90, 100)];
@@ -315,6 +328,23 @@ public partial class App : Application
                 && QuickEntry.Suggest("@明天14", DateTime.Now)[1].Token == "@明天14:00-15:00"
                 && QuickEntry.Suggest("#back", DateTime.Now) is [("#待辦池", _, _)];
 
+            // 更新：只認比較新的版本；替換到一半失敗要全部還原
+            const string release = """{"tag_name":"v2.2.0","assets":[{"name":"DeskHub-v2.2.0-win-x64.zip","digest":"sha256:ab","browser_download_url":"u"}]}""";
+            var updateOk = Updater.Parse(release, new Version(2, 1, 1, 0)) == new UpdateInfo(new Version(2, 2, 0), "u", "ab")
+                && Updater.Parse(release, new Version(2, 2, 0, 0)) == null;
+            var (from, to) = (dir.CreateSubdirectory("from").FullName, dir.CreateSubdirectory("to").FullName);
+            string Read(string name) => File.ReadAllText(Path.Combine(to, name));
+            foreach (var name in new[] { "a", "b", "c" }) File.WriteAllText(Path.Combine(from, name), "new");
+            foreach (var name in new[] { "a", "b" }) File.WriteAllText(Path.Combine(to, name), "old");
+            using (File.Open(Path.Combine(to, "b"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                try { Updater.ReplaceFiles(from, to); updateOk = false; }
+                catch (IOException) { }
+            }
+            updateOk &= Read("a") == "old" && Read("b") == "old" && Directory.GetFiles(to).Length == 2;
+            Updater.ReplaceFiles(from, to);
+            updateOk &= Read("a") == "new" && Read("b") == "new" && Read("c") == "new" && Directory.GetFiles(to).Length == 3;
+
             var themeOk = ThemeManager.All.Count == 9;
             var testDict = new ResourceDictionary();
             foreach (var theme in ThemeManager.All)
@@ -336,7 +366,7 @@ public partial class App : Application
                 }
             }
 
-            return loaded && reopened && old && kept && oldNotesOk && cycleOk && alignOk && noteTaskOk && parsedOk && topoOk && gcal && quick && themeOk;
+            return loaded && reopened && old && kept && oldNotesOk && cycleOk && alignOk && noteTaskOk && parsedOk && topoOk && gcal && quick && updateOk && themeOk;
         }
         finally { dir.Delete(true); }
     }
