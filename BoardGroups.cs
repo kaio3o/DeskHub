@@ -8,9 +8,6 @@ namespace DeskHub;
 // 白板群組（Group / Frame）：支援整包拖曳、拖入拖出自動歸屬、收合摘要卡、跨界連線重定向、語意色標與一鍵轉子白板
 sealed partial class CanvasBoardView
 {
-    const double GroupPadX = 24;
-    const double GroupPadTop = 48;
-    const double GroupPadBottom = 24;
     const double GroupCollapsedWidth = 260;
     const double GroupCollapsedHeight = 96;
 
@@ -103,10 +100,10 @@ sealed partial class CanvasBoardView
             {
                 Kind = "group",
                 Title = "新群組",
-                X = bounds.X - GroupPadX,
-                Y = bounds.Y - GroupPadTop,
-                Width = Math.Max(260, bounds.Width + GroupPadX * 2),
-                Height = Math.Max(160, bounds.Height + GroupPadTop + GroupPadBottom),
+                X = bounds.X - BoardData.GroupPadX,
+                Y = bounds.Y - BoardData.GroupPadTop,
+                Width = Math.Max(260, bounds.Width + BoardData.GroupPadX * 2),
+                Height = Math.Max(160, bounds.Height + BoardData.GroupPadTop + BoardData.GroupPadBottom),
             };
             board.Nodes.Add(group);
             foreach (var m in members) m.GroupId = group.Id;
@@ -136,31 +133,6 @@ sealed partial class CanvasBoardView
         SaveBoard();
         RenderBoard();
         SetStatus("已建立群組框，把節點拖進框內就會自動歸組。");
-    }
-
-    void FitGroupBounds(BoardNode group, bool onlyExpand = false)
-    {
-        var members = GetGroupMembers(group.Id);
-        if (members.Count == 0) return;
-
-        var bounds = members.Select(n => new Rect(n.X, n.Y, n.Width, n.Height)).Aggregate(Rect.Union);
-        var targetLeft = bounds.X - GroupPadX;
-        var targetTop = bounds.Y - GroupPadTop;
-        var targetRight = bounds.Right + GroupPadX;
-        var targetBottom = bounds.Bottom + GroupPadBottom;
-
-        if (onlyExpand)
-        {
-            targetLeft = Math.Min(group.X, targetLeft);
-            targetTop = Math.Min(group.Y, targetTop);
-            targetRight = Math.Max(group.X + group.Width, targetRight);
-            targetBottom = Math.Max(group.Y + group.Height, targetBottom);
-        }
-
-        group.X = targetLeft;
-        group.Y = targetTop;
-        group.Width = Math.Max(260, targetRight - targetLeft);
-        group.Height = Math.Max(160, targetBottom - targetTop);
     }
 
     // 拖曳一般節點放開後，自動偵測中心點落在哪個展開中的群組（重疊時取面積最小者）
@@ -196,7 +168,7 @@ sealed partial class CanvasBoardView
             var g = openGroups.FirstOrDefault(x => x.Id == gid);
             if (g == null) continue;
             var (ox, oy, ow, oh) = (g.X, g.Y, g.Width, g.Height);
-            FitGroupBounds(g, onlyExpand: true);
+            board.FitGroup(g, onlyExpand: true);
             if (Math.Abs(ox - g.X) > 0.5 || Math.Abs(oy - g.Y) > 0.5 || Math.Abs(ow - g.Width) > 0.5 || Math.Abs(oh - g.Height) > 0.5)
                 changed = true;
         }
@@ -630,7 +602,7 @@ sealed partial class CanvasBoardView
         menu.Item(group.Collapsed ? "展開群組" : "收合群組", group.Collapsed ? "\uE76C" : "\uE70D", () => ToggleGroupCollapsed(group));
         menu.Item("重新命名", "\uE8AC", () => RenameGroup(group), keys: "F2");
         if (!group.Collapsed)
-            menu.Item("貼合內容", "\uE740", () => { FitGroupBounds(group, onlyExpand: false); SaveBoard(); RenderBoard(); });
+            menu.Item("貼合內容", "\uE740", () => { board.FitGroup(group, onlyExpand: false); SaveBoard(); RenderBoard(); });
 
         AddColorMenu(menu, group);
 

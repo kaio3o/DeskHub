@@ -29,6 +29,13 @@
 
 ## 更新紀錄
 
+### v2.2.0
+
+- **讓 AI 工具操作 DeskHub**：新增 `DeskHub.Mcp.exe`，Claude、Codex、Cursor、Antigravity 等支援 MCP 的工具可以讀寫隨手記、任務和白板，也能自動排列白板。DeskHub 開著時畫面即時更新。
+- **自訂主題**：可以請 AI 調整配色、圓角和字型，或自己寫主題檔；內建的 9 款不會被改動。
+- 在工作站修改隨手記後，桌面層會跟著更新。
+- 存檔時檔案短暫被其他程式占用，會自動重試。
+
 ### v2.1.1
 
 - 修正在白板編輯連動任務時，會蓋掉看板上新備註的問題；節點卡片與搜尋也改用任務目前的備註。
@@ -84,7 +91,13 @@ dotnet run -c Release
 dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
 ```
 
-要讓「檢查更新」找得到新版，GitHub Release 的標籤要是 `v2.1.1` 這種格式，附件是把 `publish` 裡的檔案直接壓在最上層、檔名以 `win-x64.zip` 結尾的壓縮檔，而且 repo 必須是公開的。
+MCP 伺服器也發佈到同一個資料夾：
+
+```powershell
+dotnet publish DeskHub.Mcp -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=none -o publish
+```
+
+版本號在 [Directory.Build.props](Directory.Build.props)。要讓「檢查更新」找得到新版，GitHub Release 的標籤要是 `v2.2.0` 這種格式，附件是把 `publish` 裡的檔案直接壓在最上層、檔名以 `win-x64.zip` 結尾的壓縮檔，而且 repo 必須是公開的。
 
 ## 畫面
 
@@ -181,6 +194,37 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 
 若 OAuth 同意畫面停在「測試」狀態，refresh token 7 天後會過期；改成正式發布就不會。
 
+## 讓 AI 工具操作 DeskHub（MCP）
+
+`DeskHub.Mcp.exe` 是標準的 MCP `stdio` 伺服器，讓 Claude Desktop、Codex、Cursor、Antigravity 等工具讀寫隨手記、任務和白板，也能調整外觀主題。它和 `DeskHub.exe` 放在同一個資料夾，把完整路徑加進 AI 工具的設定就能用（反斜線要寫兩個）：
+
+```json
+{
+  "mcpServers": {
+    "deskhub": { "command": "C:\\你的資料夾\\DeskHub\\DeskHub.Mcp.exe" }
+  }
+}
+```
+
+- DeskHub 開著時會即時更新畫面；沒開時直接讀寫資料檔。DeskHub 開著卻連不上時只回錯誤，不會改檔案。
+- 正在打字、拖曳或開著對話框時，AI 的修改會等最多 5 秒，還沒空就請它稍後再試。
+- 不能刪除整塊白板，也碰不到附件、Google 登入資料和主題以外的設定。開啟了 Google 任務同步時，AI 改的任務也會同步過去。
+- 設環境變數 `DESKHUB_MCP_LOG=debug` 可以在 stderr 看到每次呼叫的模式與耗時。
+
+### 用 AI 調整主題
+
+直接描述想要的樣子，例如「以午夜深海為底，做一款薄荷綠的主題並套用」。AI 會複製一份來改，內建的 9 款不會變動；文字和底色太接近時會收到提醒。
+
+自訂主題存在資料夾 `themes\`，一檔一款，也可以自己寫，沒寫的值沿用 `basedOn` 的主題：
+
+```json
+{ "name": "薄荷夜", "basedOn": "ocean", "colors": { "Accent": "#5EEAD4" } }
+```
+
+重新打開設定就看得到新的主題檔；不要的主題，先換成別款再刪掉檔案。便利貼的紙色和白板群組的顏色是固定的，不跟著主題檔改變。
+
+完整規格在 [docs/MCP_SPEC.md](docs/MCP_SPEC.md)。
+
 ## 資料
 
 資料都放在 `%LOCALAPPDATA%\DeskHub\`，不會進版控：
@@ -189,7 +233,8 @@ dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=
 |---|---|
 | `todo.json` | 任務（看板和待辦池） |
 | `notes.json` | 隨手記，一則一筆 |
-| `settings.json` | 設定、主題與視窗位置 |
+| `settings.json` | 設定、使用中的主題與視窗位置 |
+| `themes\` | 自訂主題，一檔一款 |
 | `gcal_cache.json`、`gcal_deletes.json` | Google 日曆快取與待刪除佇列 |
 | `google_auth.dat` | Google 登入憑證，以 Windows DPAPI 加密 |
 
@@ -207,13 +252,19 @@ dotnet build -c Release
 
 回傳 `0` 代表通過。
 
+MCP 的測試（會在暫存資料夾開一個 DeskHub 測試即時模式，不碰你的資料）：
+
+```powershell
+dotnet run --project DeskHub.Mcp -c Release -- --selftest .\bin\Release\net10.0-windows\DeskHub.exe
+```
+
 ## 程式結構
 
 | 檔案 | 內容 |
 |---|---|
 | `MainWindow.xaml(.cs)` | 主視窗：月曆、待辦池、隨手記、看板、輸入列、位置吸附 |
 | `QuickEntry.cs` | 輸入列語法解析與選項建議 |
-| `ThemeManager.cs` | 9 款主題的配色、圓角與字型 |
+| `ThemeManager.cs`、`DeskHub.Core\themes.json` | 套用主題；9 款內建主題的配色、圓角與字型 |
 | `WorkspaceWindow.xaml(.cs)` | 工作站視窗、側邊欄與頁面切換 |
 | `TimelineView.cs`、`KanbanView.cs`、`CanvasBoardView.cs`、`StickyBoardView.cs`、`CalendarView.cs` | 工作站的頁面與側邊欄月曆 |
 | `BoardKeys.cs` | 白板的多選、快速鍵、對齊、剪貼簿與復原 |
@@ -222,7 +273,10 @@ dotnet build -c Release
 | `Popups.cs` | 確認視窗、右下角通知、提醒排程 |
 | `SettingsWindow.xaml(.cs)` | 設定視窗 |
 | `GoogleCalendarService.cs` | Google OAuth、同步、新增行程 |
-| `Hub.cs`、`Todo.cs`、`Settings.cs` | 資料模型與 JSON 存檔 |
+| `Hub.cs`、`Todo.cs`、`Settings.cs` | 共用資料、日期解析與設定 |
+| `DeskHub.Core\` | 主程式與 MCP 共用的資料模型、JSON 存檔、工具定義與白板操作 |
+| `DeskHub.Mcp\` | MCP `stdio` 伺服器與離線讀寫 |
+| `LocalIpcServer.cs` | 主程式接受 MCP 連線的 Named Pipe |
 | `Updater.cs` | 檢查、下載並套用新版 |
 | `DesktopLayer.cs` | 把視窗固定在桌面層 |
 | `TrayIcon.cs` | 系統匣圖示與選單 |

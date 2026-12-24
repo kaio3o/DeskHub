@@ -1,0 +1,275 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace DeskHub;
+
+// 工具定義：tools/list 回傳的 schema，同時也是參數驗證的唯一依據。
+static class ToolSchemas
+{
+    public static readonly string[] NoteColors = ["", "lavender", "amber", "mint", "rose", "sky"];     // StickyBoardView.Papers
+    public static readonly string[] BoardColors = ["", "amber", "sage", "sky", "rose", "violet"];      // CanvasBoardView.GroupColorTags
+    static readonly string[] Anchors = ["top", "bottom", "left", "right"];
+
+    const int TitleMax = 200, TextMax = 20_000, IdMax = 200, OpsMax = 100;
+    const string ColorRule = "勿跨元件混用色票鍵名：隨手記用 lavender/amber/mint/rose/sky，任務與白板用 amber/sage/sky/rose/violet，空字串表示未指定。";
+
+    static JsonObject Type(string type, string? about)
+    {
+        var schema = new JsonObject { ["type"] = type };
+        if (about != null) schema["description"] = about;
+        return schema;
+    }
+
+    static JsonObject Str(int max, string? about = null)
+    {
+        var schema = Type("string", about);
+        schema["maxLength"] = max;
+        return schema;
+    }
+
+    static JsonObject Id(string? about = null) => Str(IdMax, about);
+    static JsonObject Title(string? about = null) => Str(TitleMax, about);
+    static JsonObject LongText(string? about = null) => Str(TextMax, about);
+    static JsonObject Bool(string? about = null) => Type("boolean", about);
+    static JsonObject Revision() => Id("選填。先前讀到的 revision；資料已被改過時會回 REVISION_CONFLICT，請重讀後再改。");
+
+    static JsonObject OneOf(string[] values, string? about = null)
+    {
+        var schema = Type("string", about);
+        schema["enum"] = new JsonArray([.. values.Select(v => JsonValue.Create(v))]);
+        return schema;
+    }
+
+    static JsonObject Int(int min, int max, string? about = null)
+    {
+        var schema = Type("integer", about);
+        (schema["minimum"], schema["maximum"]) = (min, max);
+        return schema;
+    }
+
+    static JsonObject Coordinate()
+    {
+        var schema = Type("number", "選填。省略時自動排在既有內容下方。");
+        (schema["minimum"], schema["maximum"]) = (-1_000_000, 1_000_000);
+        return schema;
+    }
+
+    static JsonObject List(JsonObject items, int max, string? about = null)
+    {
+        var schema = Type("array", about);
+        (schema["items"], schema["maxItems"]) = (items, max);
+        return schema;
+    }
+
+    static JsonObject Obj(JsonObject properties, params string[] required)
+    {
+        var schema = new JsonObject { ["type"] = "object", ["properties"] = properties };
+        if (required.Length > 0) schema["required"] = new JsonArray([.. required.Select(r => JsonValue.Create(r))]);
+        schema["additionalProperties"] = false;
+        return schema;
+    }
+
+    static JsonObject NullableDate()
+    {
+        var schema = Id("YYYY-MM-DD；null 清除截止日。");
+        schema["type"] = new JsonArray("string", "null");
+        return schema;
+    }
+
+    static JsonObject Limit() => Int(1, 200, "最多回傳幾筆，預設 100。");
+    static JsonObject Column(string about) => Int(0, 2, about);
+
+    static readonly JsonObject Op = Obj(new()
+    {
+        ["type"] = OneOf(["add_node", "update_node", "delete_node", "connect", "disconnect", "group_nodes"]),
+        ["opId"] = Id("選填，原樣回傳以便對照。"),
+        ["kind"] = OneOf(["task", "text", "link", "group"], "add_node 必填。"),
+        ["tempId"] = Id("add_node：暫時代號，同一批後面的 op 可以拿它當節點 ID。"),
+        ["nodeId"] = Id("update_node、delete_node 必填。"),
+        ["title"] = Title("add_node 必填。"),
+        ["content"] = LongText(),
+        ["url"] = Str(2000, "只用於 link 節點，限 http/https。"),
+        ["colorTag"] = OneOf(BoardColors, ColorRule),
+        ["groupId"] = Id("所屬群組節點 ID；update_node 傳空字串表示移出群組。group_nodes 必填。"),
+        ["linkedTaskId"] = Id("add_node：連動既有任務，標題與內容以該任務為準。"),
+        ["x"] = Coordinate(),
+        ["y"] = Coordinate(),
+        ["collapsed"] = Bool("update_node：只用於 group 節點。"),
+        ["done"] = Bool("update_node：只用於 task 節點。"),
+        ["cascadeEdges"] = Bool("delete_node：一併刪除連線，預設 true；false 時若仍有連線則拒絕。"),
+        ["fromId"] = Id("connect 必填；disconnect 可與 toId 一起用來指定連線。"),
+        ["toId"] = Id(),
+        ["fromAnchor"] = OneOf(Anchors, "connect：預設 right。"),
+        ["toAnchor"] = OneOf(Anchors, "connect：預設 left。"),
+        ["label"] = Title("connect：連線文字。"),
+        ["edgeId"] = Id("disconnect：連線 ID。"),
+        ["nodeIds"] = List(Id(), 1000, "group_nodes 必填。"),
+    }, "type");
+
+    static JsonObject Num(int min, int max, string about)
+    {
+        var schema = Type("number", about);
+        (schema["minimum"], schema["maximum"]) = (min, max);
+        return schema;
+    }
+
+    static JsonObject Map(IEnumerable<(string Key, JsonObject Value)> properties) =>
+        Obj(new([.. properties.Select(p => KeyValuePair.Create<string, JsonNode?>(p.Key, p.Value))]));
+
+    static readonly (string Name, string About, JsonObject Input)[] Tools =
+    [
+        ("list_notes", "列出 DeskHub 隨手記。count 是符合條件的總數，可能大於回傳筆數。" + ColorRule, Obj(new()
+        {
+            ["query"] = Title("搜尋標題與內容，不分大小寫。"),
+            ["pinned"] = Bool(),
+            ["colorTag"] = OneOf(NoteColors, ColorRule),
+            ["limit"] = Limit(),
+        })),
+        ("create_note", "新增一則隨手記。" + ColorRule, Obj(new()
+        {
+            ["title"] = Title(),
+            ["content"] = LongText(),
+            ["colorTag"] = OneOf(NoteColors, ColorRule),
+            ["pinned"] = Bool(),
+        }, "content")),
+        ("update_note", "修改一則隨手記，只覆寫有傳入的欄位。" + ColorRule, Obj(new()
+        {
+            ["id"] = Id(),
+            ["title"] = Title(),
+            ["content"] = LongText(),
+            ["colorTag"] = OneOf(NoteColors, ColorRule),
+            ["pinned"] = Bool(),
+            ["expectedRevision"] = Revision(),
+        }, "id")),
+        ("promote_note_to_task", "把隨手記轉成任務，預設保留原隨手記並放進待辦池。colorTag 是任務的色票。" + ColorRule, Obj(new()
+        {
+            ["noteId"] = Id(),
+            ["afterAction"] = OneOf(["keep", "delete"], "預設 keep；delete 會刪除原隨手記，無法復原。"),
+            ["dueDate"] = Id("YYYY-MM-DD"),
+            ["colorTag"] = OneOf(BoardColors, ColorRule),
+            ["inBacklog"] = Bool("預設 true。"),
+            ["expectedRevision"] = Revision(),
+        }, "noteId")),
+        ("list_tasks", "列出任務。count 是符合條件的總數，可能大於回傳筆數。" + ColorRule, Obj(new()
+        {
+            ["column"] = Column("0 待處理、1 進行中、2 已完成。待辦池的任務也算 0，可搭配 inBacklog 區分。"),
+            ["inBacklog"] = Bool("true 只列待辦池。"),
+            ["colorTag"] = OneOf(BoardColors, ColorRule),
+            ["dueFrom"] = Id("截止日下限（含），YYYY-MM-DD。"),
+            ["dueTo"] = Id("截止日上限（含），YYYY-MM-DD。"),
+            ["query"] = Title("搜尋標題與備註，不分大小寫。"),
+            ["limit"] = Limit(),
+        })),
+        ("upsert_task", "有 id 就更新任務，沒有就新增（title 必填）。只覆寫有傳入的欄位；steps 會整份取代。" + ColorRule, Obj(new()
+        {
+            ["id"] = Id(),
+            ["title"] = Title(),
+            ["note"] = LongText(),
+            ["column"] = Column("0 待處理、1 進行中、2 已完成。只傳 column 會把任務移出待辦池。"),
+            ["inBacklog"] = Bool("只傳 true 會把任務移回待辦池並回到 0。"),
+            ["dueDate"] = NullableDate(),
+            ["colorTag"] = OneOf(BoardColors, ColorRule),
+            ["steps"] = List(Obj(new() { ["name"] = Title(), ["done"] = Bool() }, "name", "done"), 100),
+            ["expectedRevision"] = Revision(),
+        })),
+        ("list_boards", "列出專案白板與子白板。", Obj(new() { ["includeShelved"] = Bool("包含收起來的白板，預設 false。") })),
+        ("get_board", "讀取一塊白板的節點與連線。連動任務的節點以任務的標題、備註與完成狀態為準。" + ColorRule, Obj(new()
+        {
+            ["boardId"] = Id(),
+            ["includeGeometry"] = Bool("附上 x/y/width/height，預設 false。"),
+        }, "boardId")),
+        ("apply_board_ops", "批次修改一塊白板，最多 100 筆。連動任務的節點改標題、內容或完成狀態時，任務本身也會跟著改。沒給座標時，改完可以再呼叫 auto_layout_board。" + ColorRule, Obj(new()
+        {
+            ["boardId"] = Id(),
+            ["clientRequestId"] = Id("選填，原樣回傳。"),
+            ["atomic"] = Bool("預設 true：任一筆有錯就整批不套用。false 則逐筆套用，略過有錯的。"),
+            ["expectedRevision"] = Revision(),
+            ["ops"] = List(Op, OpsMax),
+        }, "boardId", "ops")),
+        ("auto_layout_board", "依連線自動排列白板節點，並讓群組框包住成員。只改位置與群組框大小。", Obj(new()
+        {
+            ["boardId"] = Id(),
+            ["scope"] = OneOf(["all", "group"], "預設 all。"),
+            ["groupId"] = Id("scope 為 group 時必填。"),
+            ["direction"] = OneOf(["lr", "tb"], "lr 由左到右（預設），tb 由上到下。"),
+            ["fixedNodeIds"] = List(Id(), 1000, "不移動的節點。"),
+            ["expectedRevision"] = Revision(),
+        }, "boardId")),
+        ("list_themes", "列出內建與自訂的外觀主題，以及目前使用中的是哪一款。", Obj([])),
+        ("get_theme", "讀取一款主題的所有顏色、圓角、邊框與字型。", Obj(new() { ["themeId"] = Id("省略時讀取目前使用中的主題。") })),
+        ("save_theme", "新增或修改自訂主題，只要傳想改的值。沒有 themeId 就新增一款（name 必填）；內建主題不能改，請用 basedOn 複製。存檔不會切換主題，但修改使用中的主題會立即生效。回傳的 contrastProblems 列出看不清楚的文字組合，請修正到清空為止。", Obj(new()
+        {
+            ["themeId"] = Id("要修改的自訂主題 ID。"),
+            ["basedOn"] = Id("新增時以哪一款主題為底，預設是使用中的主題。"),
+            ["name"] = Str(40),
+            ["subtitle"] = Str(40, "一句話說明風格。"),
+            ["colors"] = Map(ThemeKeys.Colors.Select(c => (c.Key, Str(40, c.About)))),
+            ["radius"] = Map(ThemeKeys.Radius.Select(k => (k, Num(0, ThemeKeys.RadiusMax, "圓角半徑")))),
+            ["borderWidth"] = Num(0, ThemeKeys.BorderMax, "外框粗細"),
+            ["font"] = Title("字型名稱，用逗號分隔，前面的優先。中文字型請放 Microsoft JhengHei UI。"),
+            ["expectedRevision"] = Revision(),
+        })),
+        ("apply_theme", "切換使用中的主題，DeskHub 開著時立即生效。", Obj(new() { ["themeId"] = Id() }, "themeId")),
+    ];
+
+    public static JsonArray ListAll() => new([.. Tools.Select(t => new JsonObject
+    {
+        ["name"] = t.Name,
+        ["description"] = t.About,
+        ["inputSchema"] = t.Input.DeepClone(),
+        ["annotations"] = new JsonObject { ["readOnlyHint"] = IsReadOnly(t.Name) },
+    })]);
+
+    public static bool Exists(string name) => Tools.Any(t => t.Name == name);
+    public static bool IsReadOnly(string name) => name.StartsWith("list_") || name.StartsWith("get_");
+
+    public static void Validate(string name, JsonObject args)
+    {
+        var tool = Tools.FirstOrDefault(t => t.Name == name);
+        if (tool.Name == null) throw new ToolException(ToolException.InvalidArgs, $"Unknown command: {name}");
+        Check(args, tool.Input, "args");
+    }
+
+    public static void ValidateOp(JsonNode? op) => Check(op, Op, "op");
+
+    // 只支援上面用到的 JSON Schema 關鍵字。
+    static void Check(JsonNode? value, JsonObject schema, string at)
+    {
+        string[] types = schema["type"] is JsonArray many ? [.. many.Select(t => (string)t!)] : [(string)schema["type"]!];
+        if (!types.Any(t => Is(value, t))) throw Invalid($"{at} must be {string.Join(" or ", types)}.");
+
+        if (schema["enum"] is JsonArray allowed && !allowed.Any(v => (string)v! == (string)value!))
+            throw Invalid($"{at} must be one of: {string.Join(", ", allowed.Select(v => $"\"{v}\""))}.");
+        if (schema["maxLength"] is { } maxLength && value is JsonValue && ((string)value!).Length > (int)maxLength)
+            throw new ToolException(ToolException.LimitExceeded, $"{at} exceeds {maxLength} characters.");
+        if (schema["minimum"] is { } min && ((double)value! < (int)min || (double)value! > (int)schema["maximum"]!))
+            throw Invalid($"{at} must be between {min} and {schema["maximum"]}.");
+
+        if (value is JsonArray list)
+        {
+            if (list.Count > (int)schema["maxItems"]!) throw new ToolException(ToolException.LimitExceeded, $"{at} exceeds {schema["maxItems"]} items.");
+            if (schema["items"] == Op) return; // 逐筆驗證，才能回報是哪一筆有錯
+            for (var i = 0; i < list.Count; i++) Check(list[i], (JsonObject)schema["items"]!, $"{at}[{i}]");
+        }
+        if (value is not JsonObject obj) return;
+        var properties = (JsonObject)schema["properties"]!;
+        foreach (var name in schema["required"] as JsonArray ?? [])
+            if (!obj.ContainsKey((string)name!)) throw Invalid($"{at}.{name} is required.");
+        foreach (var (key, child) in obj)
+            Check(child, properties[key] as JsonObject ?? throw Invalid($"{at}.{key} is not supported."), $"{at}.{key}");
+    }
+
+    static bool Is(JsonNode? value, string type) => (type, value?.GetValueKind() ?? JsonValueKind.Null) switch
+    {
+        ("null", JsonValueKind.Null) => true,
+        ("string", JsonValueKind.String) => true,
+        ("boolean", JsonValueKind.True or JsonValueKind.False) => true,
+        ("number", JsonValueKind.Number) => true,
+        ("integer", JsonValueKind.Number) => value!.AsValue().TryGetValue<int>(out _),
+        ("array", JsonValueKind.Array) => true,
+        ("object", JsonValueKind.Object) => true,
+        _ => false,
+    };
+
+    static ToolException Invalid(string message) => new(ToolException.InvalidArgs, message);
+}

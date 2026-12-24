@@ -15,7 +15,7 @@ class Settings
     public bool WorkspaceHideOnClose { get; set; } = false; // 預設關閉直接 Close() 釋放；開啟則隱藏至背景保留快取
     public string LastBoardId { get; set; } = "";
     public bool SidebarOpen { get; set; } // 工作站側邊欄上次拉開還是收起
-    public string Theme { get; set; } = ThemeManager.DefaultThemeId;
+    public string Theme { get; set; } = ThemeFiles.DefaultId;
     public string? AccentOverride { get; set; } // null 或空字串代表使用該主題預設強調色
     public DateTime? LastDueNotice { get; set; }
     public string GoogleClientId { get; set; } = "";
@@ -63,10 +63,7 @@ class Settings
         Widgets.Clear();
     }
 
-    public static readonly string Dir =
-        Environment.GetEnvironmentVariable("DESKHUB_DATA_DIR") is { Length: > 0 } customDir
-            ? customDir
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskHub");
+    public static readonly string Dir = DataDir.Dir;
     static readonly string FilePath = Path.Combine(Dir, "settings.json");
     public static readonly Settings Current = Load();
 

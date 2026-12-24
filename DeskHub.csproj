@@ -7,9 +7,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>2.1.1</Version>
+    <DefaultItemExcludes>$(DefaultItemExcludes);DeskHub.Core\**;DeskHub.Mcp\**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="DeskHub.Core\DeskHub.Core.csproj"/>
     <EmbeddedResource Include="app.ico"/>
     <Using Remove="System.Windows.Forms"/>
     <Using Remove="System.Drawing"/>

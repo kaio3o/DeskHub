@@ -57,6 +57,16 @@ public partial class WorkspaceWindow : Window
         instance?.boardView?.OpenTask(task);
     }
 
+    // 白板頁把目前的白板留在記憶體裡，從外部改同一塊時要交給它，不然下次存檔會被舊內容蓋掉。
+    internal static void SaveBoard(BoardData board)
+    {
+        if (instance?.boardView is not { } view) { BoardStore.SaveBoard(board); return; }
+        if (view.TryReplace(board)) return;
+        BoardStore.SaveBoard(board);
+        view.MarkDirty(); // 卡片上有子白板的節點數
+        if (instance.IsVisible && instance.activeTab == WorkspaceTab.Board) view.EnsureSynced();
+    }
+
     public static void ApplyThemeIfOpen()
     {
         if (instance == null) return;

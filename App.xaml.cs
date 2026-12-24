@@ -26,11 +26,14 @@ public partial class App : Application
             return;
         }
         if (Updater.TryApply(e.Args)) { Shutdown(); return; }
-        single = new Mutex(true, "DeskHub.single", out var first);
+        single = new Mutex(true, DataDir.SingleName, out var first);
         if (!first) { Shutdown(); return; }
+        // MCP 離線寫檔時會先確認 single 不存在；這裡等它寫完再載入，兩邊才不會互相蓋掉。
+        try { DataDir.Locked(() => true); } catch (TimeoutException) { }
         SetCurrentProcessExplicitAppUserModelID("DeskHub.App"); // 工作列改用視窗自己的圖示，不用捷徑的舊快取
         ThemeManager.ApplyCurrent();
         ShowMain();
+        LocalIpcServer.Start();
         _ = Updater.CleanUpAsync();
     }
 
@@ -110,6 +113,7 @@ public partial class App : Application
         ThemeManager.Apply(themeId);
         main.ApplyTheme();
         WorkspaceWindow.ApplyThemeIfOpen();
+        SettingsWindow.RefreshThemes();
     }
     public void RememberPlacements() => main.Remember();
     public void ResetPlacements() => main.ResetPlacement();
@@ -345,9 +349,9 @@ public partial class App : Application
             Updater.ReplaceFiles(from, to);
             updateOk &= Read("a") == "new" && Read("b") == "new" && Read("c") == "new" && Directory.GetFiles(to).Length == 3;
 
-            var themeOk = ThemeManager.All.Count == 9;
+            var themeOk = ThemeFiles.BuiltIn.Count == 9;
             var testDict = new ResourceDictionary();
-            foreach (var theme in ThemeManager.All)
+            foreach (var theme in ThemeFiles.BuiltIn)
             {
                 theme.ApplyResources(testDict);
                 themeOk &= testDict.Contains("RootBackground")

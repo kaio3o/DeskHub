@@ -1,120 +1,18 @@
 using System.IO;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Windows.Media.Imaging;
 
 namespace DeskHub;
 
-sealed class BoardIndexEntry
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Name { get; set; } = "未命名白板";
-    public string? ParentBoardId { get; set; } // null 表示頂層專案白板；有值表示某任務節點的深層子白板
-    public bool Shelved { get; set; } // 收起來：不佔分頁，要看時再打開
-    public DateTime UpdatedAt { get; set; } = DateTime.Now;
-}
-
-sealed class BoardNode
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Kind { get; set; } = "task"; // task | text | image | link | file | group
-    public double X { get; set; }
-    public double Y { get; set; }
-    public double Width { get; set; } = 248;
-    public double Height { get; set; } = 128;
-    public string Title { get; set; } = "";
-    public string Content { get; set; } = "";
-    public string? MediaPath { get; set; }        // attachments/ 內的 GUID 檔名（相對）
-    public string? OriginalFileName { get; set; } // 原始顯示檔名
-    public string? Url { get; set; }
-    public string ColorTag { get; set; } = "";
-    public string? LinkedTaskId { get; set; }     // 對應 TodoTask.Id
-    public string? ChildBoardId { get; set; }     // 任務節點專屬的深層子白板 ID
-    public string? GroupId { get; set; }          // 所屬群組節點 Id；null 代表未分組
-    public bool Collapsed { get; set; }           // 群組是否收合
-    public bool Done { get; set; }                // 非連動節點的完成狀態
-    public int ZIndex { get; set; }
-}
-
-sealed class BoardEdge
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string FromId { get; set; } = "";
-    public string ToId { get; set; } = "";
-    public string FromAnchor { get; set; } = "right"; // top | bottom | left | right
-    public string ToAnchor { get; set; } = "left";
-    public string Label { get; set; } = "";
-}
-
-sealed class BoardData
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Name { get; set; } = "我的工作站白板";
-    public string? ParentBoardId { get; set; }
-    public DateTime CreatedAt { get; set; } = DateTime.Now;
-    public DateTime UpdatedAt { get; set; } = DateTime.Now;
-    public double ViewportX { get; set; }
-    public double ViewportY { get; set; }
-    public double Zoom { get; set; } = 1.0;
-    public List<BoardNode> Nodes { get; set; } = [];
-    public List<BoardEdge> Edges { get; set; } = [];
-
-    // Cycle-safe BFS：避免手動拉線產生環狀參照導致遞迴爆堆疊
-    public HashSet<string> GetSubtreeNodeIds(string rootId)
-    {
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var queue = new Queue<string>();
-        visited.Add(rootId);
-        queue.Enqueue(rootId);
-
-        while (queue.Count > 0)
-        {
-            var current = queue.Dequeue();
-            foreach (var edge in Edges)
-            {
-                if (edge.FromId == current && visited.Add(edge.ToId))
-                    queue.Enqueue(edge.ToId);
-            }
-            // 收合的群組在畫面上是一張卡片，藏在裡面的節點跟著它走
-            if (Nodes.Any(n => n.Id == current && n.Kind == "group" && n.Collapsed))
-                foreach (var member in Nodes.Where(n => n.GroupId == current && visited.Add(n.Id)))
-                    queue.Enqueue(member.Id);
-        }
-        return visited;
-    }
-
-    public bool HasEdge(string fromId, string toId) =>
-        Edges.Any(e => e.FromId == fromId && e.ToId == toId);
-}
-
 // 白板檔案與附件管理：boards/{boardId}.json 與 attachments/{guid}.{ext}
 static class BoardStore
 {
-    static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
-    };
-
-    public static string BoardsDir => Path.Combine(Settings.Dir, "boards");
-    static string IndexPath => Path.Combine(BoardsDir, "index.json");
-    static string BoardPath(string id) => Path.Combine(BoardsDir, $"{SanitizeId(id)}.json");
-
-    static string SanitizeId(string id) =>
-        string.Concat(id.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'));
-
     public static List<BoardIndexEntry> LoadIndex()
     {
-        Directory.CreateDirectory(BoardsDir);
-        if (!File.Exists(IndexPath)) return [];
-        try
-        {
-            return JsonSerializer.Deserialize<List<BoardIndexEntry>>(File.ReadAllText(IndexPath), JsonOptions) ?? [];
-        }
+        try { return BoardFiles.ReadIndex(); }
         catch (JsonException)
         {
-            BackupCorruptFile(IndexPath);
+            BackupCorruptFile(BoardFiles.IndexPath);
             return [];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -123,31 +21,12 @@ static class BoardStore
         }
     }
 
-    public static void SaveIndex(List<BoardIndexEntry> entries)
-    {
-        Directory.CreateDirectory(BoardsDir);
-        WriteAtomic(IndexPath, JsonSerializer.Serialize(entries, JsonOptions));
-    }
-
     public static BoardData LoadBoard(string id, string fallbackName = "我的工作站白板")
     {
-        Directory.CreateDirectory(BoardsDir);
-        var path = BoardPath(id);
-        if (!File.Exists(path))
-            return new BoardData { Id = id, Name = fallbackName };
-        try
-        {
-            var board = JsonSerializer.Deserialize<BoardData>(File.ReadAllText(path), JsonOptions);
-            if (board == null) return new BoardData { Id = id, Name = fallbackName };
-            board.Id = string.IsNullOrWhiteSpace(board.Id) ? id : board.Id;
-            board.Zoom = Math.Clamp(board.Zoom <= 0 || double.IsNaN(board.Zoom) ? 1.0 : board.Zoom, 0.2, 3.0);
-            board.Nodes ??= [];
-            board.Edges ??= [];
-            return board;
-        }
+        try { return BoardFiles.ReadBoard(id) ?? new BoardData { Id = id, Name = fallbackName }; }
         catch (JsonException)
         {
-            BackupCorruptFile(path);
+            BackupCorruptFile(BoardFiles.BoardPath(id));
             return new BoardData { Id = id, Name = fallbackName };
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -160,24 +39,10 @@ static class BoardStore
 
     public static void ForgetTaskBoards() => taskBoards = null;
 
-    // 子白板沒有自己的名字，一律跟著它的節點（或連動的任務）。
-    static string TitleOf(BoardNode node)
-    {
-        var title = Hub.Tasks.FirstOrDefault(t => t.Id == node.LinkedTaskId)?.Title ?? node.Title;
-        return string.IsNullOrWhiteSpace(title) ? "子白板" : title;
-    }
+    static string TitleOf(BoardNode node) => BoardFiles.TitleOf(node, Hub.Tasks);
 
-    // 從頂層白板沿著節點往下走得到的白板。節點移除或復原後沒有入口的子白板不算在內；檔案留著，復原時才接得回來。
-    static List<(BoardData Board, string Name, string? ParentId)> Reachable()
-    {
-        var found = LoadTopLevelIndex().Select(x => (Board: LoadBoard(x.Id, x.Name), x.Name, ParentId: (string?)null)).ToList();
-        var seen = found.Select(x => x.Board.Id).ToHashSet();
-        for (var i = 0; i < found.Count; i++)
-            foreach (var node in found[i].Board.Nodes)
-                if (!string.IsNullOrEmpty(node.ChildBoardId) && seen.Add(node.ChildBoardId))
-                    found.Add((LoadBoard(node.ChildBoardId), TitleOf(node), found[i].Board.Id));
-        return found;
-    }
+    static List<(BoardData Board, string Name, string? ParentId)> Reachable() =>
+        BoardFiles.Reachable(LoadTopLevelIndex(), Hub.Tasks, LoadBoard);
 
     // 任務 → 放著它的白板（含子白板）；同一個任務放在多塊白板時取最上層的那塊。
     public static Dictionary<string, (string BoardId, string Name)> TaskBoards()
@@ -203,21 +68,7 @@ static class BoardStore
     public static void SaveBoard(BoardData board)
     {
         taskBoards = null;
-        Directory.CreateDirectory(BoardsDir);
-        board.UpdatedAt = DateTime.Now;
-        WriteAtomic(BoardPath(board.Id), JsonSerializer.Serialize(board, JsonOptions));
-
-        var index = LoadIndex();
-        var existing = index.FirstOrDefault(x => x.Id == board.Id);
-        if (existing == null)
-            index.Add(new BoardIndexEntry { Id = board.Id, Name = board.Name, ParentBoardId = board.ParentBoardId, UpdatedAt = board.UpdatedAt });
-        else
-        {
-            existing.Name = board.Name;
-            existing.ParentBoardId = board.ParentBoardId;
-            existing.UpdatedAt = board.UpdatedAt;
-        }
-        SaveIndex(index);
+        BoardFiles.SaveBoard(board, LoadIndex());
     }
 
     public static List<BoardIndexEntry> LoadTopLevelIndex() =>
@@ -248,7 +99,7 @@ static class BoardStore
     public static int GetChildBoardNodeCount(string? childBoardId)
     {
         if (string.IsNullOrEmpty(childBoardId)) return 0;
-        var path = BoardPath(childBoardId);
+        var path = BoardFiles.BoardPath(childBoardId);
         if (!File.Exists(path)) return 0;
         return LoadBoard(childBoardId).Nodes.Count(n => n.Kind != "group");
     }
@@ -256,21 +107,21 @@ static class BoardStore
     public static void DeleteBoard(string id)
     {
         taskBoards = null;
-        var path = BoardPath(id);
+        var path = BoardFiles.BoardPath(id);
         if (File.Exists(path))
         {
             try { File.Delete(path); } catch { }
         }
         var index = LoadIndex();
         index.RemoveAll(x => x.Id == id);
-        SaveIndex(index);
+        BoardFiles.SaveIndex(index);
     }
 
     public static void EditIndex(Action<List<BoardIndexEntry>> edit)
     {
         var index = LoadIndex();
         edit(index);
-        SaveIndex(index);
+        BoardFiles.SaveIndex(index);
     }
 
     // 連子白板一起複製。節點換新 Id 並脫離任務，和複製節點的規則一致。
@@ -340,12 +191,6 @@ static class BoardStore
             }
         }
         return refs;
-    }
-
-    static void WriteAtomic(string path, string content)
-    {
-        File.WriteAllText(path + ".tmp", content);
-        File.Move(path + ".tmp", path, overwrite: true);
     }
 
     static void BackupCorruptFile(string path)

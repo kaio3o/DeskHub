@@ -2,6 +2,7 @@ bin/
 obj/
 publish/
 publish_new/
+publish_mcp/
 DeskHub/
 *.zip
 .vs/

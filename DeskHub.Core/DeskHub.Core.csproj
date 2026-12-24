@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>DeskHub</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="themes.json" LogicalName="themes.json"/>
+    <InternalsVisibleTo Include="DeskHub"/>
+    <InternalsVisibleTo Include="DeskHub.Mcp"/>
+  </ItemGroup>
+</Project>

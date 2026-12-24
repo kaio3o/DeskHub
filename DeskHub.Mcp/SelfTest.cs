@@ -1,0 +1,373 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace DeskHub.Mcp;
+
+// --selftest [DeskHub.exe]：核心契約、離線模式與併發；給了主程式路徑就連即時模式一起測。
+// 全部在暫存資料夾進行，不碰使用者的資料。
+static class SelfTest
+{
+    static int failures;
+
+    static void Check(bool ok, string what)
+    {
+        if (!ok) failures++;
+        Console.WriteLine($"{(ok ? "ok  " : "FAIL")} {what}");
+    }
+
+    static void Throws(string code, string what, Action act)
+    {
+        try { act(); Check(false, $"{what}（沒有拋錯）"); }
+        catch (ToolException e) { Check(e.Code == code, $"{what} → {e.Code}"); }
+    }
+
+    static JsonObject Args(string json) => (JsonObject)Wire.Parse(json)!;
+
+    public static async Task<int> RunAsync(string? appPath)
+    {
+        var dir = Directory.CreateTempSubdirectory("deskhub-mcp").FullName;
+        try
+        {
+            Contracts();
+            Layout();
+            Themes();
+            await OfflineAsync(Path.Combine(dir, "offline"));
+            if (appPath != null) await LiveAsync(Path.Combine(dir, "live"), Path.GetFullPath(appPath));
+        }
+        finally { Directory.Delete(dir, true); }
+        Console.WriteLine(failures == 0 ? "全部通過" : $"{failures} 項失敗");
+        return failures == 0 ? 0 : 1;
+    }
+
+    #region 核心契約
+
+    sealed class MemoryData : IHubData
+    {
+        public readonly Dictionary<string, string> Boards = [];
+        public List<TodoTask> Tasks { get; } = [];
+        public List<NoteItem> Notes { get; } = [];
+        public List<BoardIndexEntry> BoardIndex() => [.. Boards.Keys.Select(id => new BoardIndexEntry { Id = id, Name = id })];
+        public BoardData? ReadBoard(string id) => Boards.TryGetValue(id, out var json) ? JsonSerializer.Deserialize<BoardData>(json, DataJson.Options) : null;
+        public void SaveBoard(BoardData board) => Boards[board.Id] = JsonSerializer.Serialize(board, DataJson.Options);
+        public void Commit(bool tasks, bool notes) { }
+        readonly List<Theme> themes = [];
+        public (List<Theme> Themes, List<string> Problems) CustomThemes() => ([.. themes], []);
+        public void SaveTheme(Theme theme) { themes.RemoveAll(t => t.Id == theme.Id); themes.Add(theme); }
+        public string CurrentTheme { get; set; } = ThemeFiles.DefaultId;
+        public string? AccentOverride => null;
+    }
+
+    static JsonObject Run(IHubData data, string name, string json)
+    {
+        var args = Args(json);
+        ToolSchemas.Validate(name, args);
+        return HubTools.Run(data, name, args);
+    }
+
+    static void Contracts()
+    {
+        var data = new MemoryData();
+
+        // 色票分流
+        Run(data, "create_note", """{"content":"a","colorTag":"mint"}""");
+        Throws("INVALID_ARGS", "隨手記不收白板色票", () => Run(data, "create_note", """{"content":"a","colorTag":"sage"}"""));
+        Run(data, "upsert_task", """{"title":"t","colorTag":"sage"}""");
+        Throws("INVALID_ARGS", "任務不收隨手記色票", () => Run(data, "upsert_task", """{"title":"t","colorTag":"mint"}"""));
+        Throws("LIMIT_EXCEEDED", "內容長度上限", () => Run(data, "create_note", $$"""{"content":"{{new string('x', 20001)}}"}"""));
+        Throws("INVALID_ARGS", "不認得的參數", () => Run(data, "create_note", """{"content":"a","path":"C:/x"}"""));
+
+        // NaN 座標
+        var json = JsonSerializer.Serialize(data.Notes, DataJson.Options);
+        Check(JsonSerializer.Deserialize<List<NoteItem>>(json, DataJson.Options) is [{ HasBoardPosition: false, ColorTag: "mint" }], "NaN 座標可以來回序列化");
+
+        // revision
+        static string Rev(JsonObject result, string key) => (string)result[key]!["revision"]!;
+        var note = data.Notes[0];
+        var first = Rev(Run(data, "update_note", $$"""{"id":"{{note.Id}}"}"""), "note");
+        (note.X, note.Y) = (5, 5);
+        Check(first == Rev(Run(data, "update_note", $$"""{"id":"{{note.Id}}","expectedRevision":"{{first}}"}"""), "note"), "revision 穩定，不受排位影響");
+        var second = Rev(Run(data, "update_note", $$"""{"id":"{{note.Id}}","title":"新","expectedRevision":"{{first}}"}"""), "note");
+        Check(second != first && note.Content == "a", "內容改變時 revision 跟著變，沒傳的欄位不動");
+        Throws("REVISION_CONFLICT", "過期的 revision", () => Run(data, "update_note", $$"""{"id":"{{note.Id}}","title":"舊","expectedRevision":"{{first}}"}"""));
+
+        // 任務
+        var id = (string)Run(data, "upsert_task", """{"title":"買票","column":2,"dueDate":"2026-12-31"}""")["task"]!["id"]!;
+        var task = data.Tasks.First(t => t.Id == id);
+        Check(task is { IsDone: true, CompletedAt: not null }, "新增完成的任務會記完成時間");
+        Run(data, "upsert_task", $$"""{"id":"{{id}}","column":1,"dueDate":null}""");
+        Check(task is { Column: 1, CompletedAt: null, DueDate: null, Title: "買票" }, "重開任務清掉完成時間，null 清掉截止日");
+        Throws("INVALID_ARGS", "不存在的日期", () => Run(data, "upsert_task", """{"title":"x","dueDate":"2026-02-30"}"""));
+        Throws("INVALID_ARGS", "新增任務要有標題", () => Run(data, "upsert_task", """{"note":"x"}"""));
+        var count = data.Notes.Count;
+        Run(data, "promote_note_to_task", $$"""{"noteId":"{{note.Id}}"}""");
+        Check(data.Notes.Count == count && data.Tasks[^1] is { Title: "新", Note: "a", InBacklog: true }, "轉任務預設保留隨手記");
+        Run(data, "promote_note_to_task", $$"""{"noteId":"{{note.Id}}","afterAction":"delete"}""");
+        Check(data.Notes.Count == count - 1, "afterAction=delete 才刪除");
+
+        // 白板批次
+        data.SaveBoard(new BoardData { Id = "b" });
+        var before = data.Boards["b"];
+        var failed = Run(data, "apply_board_ops", """
+            {"boardId":"b","ops":[{"type":"add_node","kind":"text","title":"A","tempId":"a"},{"type":"connect","fromId":"a","toId":"nope","opId":"bad"}]}
+            """);
+        Check(data.Boards["b"] == before && failed["applied"]!.AsArray().Count == 0 && (string)failed["errors"]![0]!["opId"]! == "bad", "atomic 失敗不留半成品");
+
+        var done = Run(data, "apply_board_ops", $$"""
+            {"boardId":"b","ops":[
+              {"type":"add_node","kind":"group","title":"G","tempId":"g"},
+              {"type":"add_node","kind":"text","title":"A","tempId":"a","groupId":"g"},
+              {"type":"add_node","kind":"task","title":"忽略","tempId":"t","linkedTaskId":"{{id}}"},
+              {"type":"connect","fromId":"a","toId":"t"},
+              {"type":"update_node","nodeId":"t","title":"改名","done":true}]}
+            """);
+        var board = data.ReadBoard("b")!;
+        Check(done["errors"]!.AsArray().Count == 0 && board.Edges is [var edge] && edge.FromId == board.Nodes[1].Id && edge.ToId == board.Nodes[2].Id, "tempId 連線解析正確");
+        Check(task is { Title: "改名", IsDone: true }, "改連動節點會改到任務");
+
+        var partial = Run(data, "apply_board_ops", """
+            {"boardId":"b","atomic":false,"ops":[
+              {"type":"add_node","kind":"link","title":"壞","url":"file:///C:/Windows/notepad.exe"},
+              {"type":"add_node","kind":"image","title":"壞"},
+              {"type":"add_node","kind":"text","title":"壞","mediaPath":"x.png"},
+              {"type":"add_node","kind":"link","title":"好","url":"https://example.com"}]}
+            """);
+        Check(partial["errors"]!.AsArray().Count == 3 && partial["applied"]!.AsArray().Count == 1, "atomic=false 只略過有錯的；擋下本機路徑、圖片節點與 mediaPath");
+        var groupId = board.Nodes[0].Id;
+        Run(data, "apply_board_ops", $$"""{"boardId":"b","ops":[{"type":"delete_node","nodeId":"{{groupId}}"}]}""");
+        Check(data.ReadBoard("b")!.Nodes is { Count: 3 } rest && rest.All(n => n.GroupId == null), "刪群組保留成員");
+        var many = string.Join(",", Enumerable.Repeat("""{"type":"disconnect","edgeId":"x"}""", 101));
+        Throws("LIMIT_EXCEEDED", "一批最多 100 筆", () => Run(data, "apply_board_ops", $$"""{"boardId":"b","ops":[{{many}}]}"""));
+        Throws("NOT_FOUND", "找不到白板", () => Run(data, "get_board", """{"boardId":"../todo"}"""));
+    }
+
+    static void Layout()
+    {
+        static BoardNode Node(string id, string? group = null, string kind = "text") => new() { Id = id, Kind = kind, GroupId = group, Title = id, Width = 240, Height = 108 };
+        static BoardEdge Edge(string from, string to) => new() { FromId = from, ToId = to };
+        var data = new MemoryData();
+        var pin = Node("pin");
+        (pin.X, pin.Y) = (330, 0);
+        data.SaveBoard(new BoardData
+        {
+            Id = "b",
+            Nodes = [Node("a"), Node("b"), Node("c"), pin, Node("g", kind: "group"), Node("m1", "g"), Node("m2", "g"), Node("x"), Node("y"), Node("z")],
+            Edges = [Edge("a", "b"), Edge("b", "c"), Edge("c", "a"), Edge("a", "m1"), Edge("m1", "m2"), Edge("gone", "a")],
+        });
+        foreach (var direction in new[] { "lr", "tb" })
+        {
+            Run(data, "auto_layout_board", $$"""{"boardId":"b","direction":"{{direction}}","fixedNodeIds":["pin"]}""");
+            var nodes = data.ReadBoard("b")!.Nodes.ToDictionary(n => n.Id);
+            bool Apart(BoardNode p, BoardNode q) => p.X + p.Width <= q.X || q.X + q.Width <= p.X || p.Y + p.Height <= q.Y || q.Y + q.Height <= p.Y;
+            bool Inside(BoardNode n, BoardNode g) => n.X >= g.X && n.Y >= g.Y && n.X + n.Width <= g.X + g.Width && n.Y + n.Height <= g.Y + g.Height;
+            var top = nodes.Values.Where(n => n.GroupId == null).ToList();
+            Check(top.All(p => top.All(q => p == q || Apart(p, q))) && Apart(nodes["m1"], nodes["m2"]), $"{direction} 排版不重疊（含環與懸空連線）");
+            Check(Inside(nodes["m1"], nodes["g"]) && Inside(nodes["m2"], nodes["g"]), $"{direction} 群組框包住成員");
+            Check(nodes["pin"] is { X: 330, Y: 0 }, $"{direction} 固定節點不動");
+            Check(direction == "lr" ? nodes["a"].X < nodes["b"].X && nodes["b"].X < nodes["c"].X : nodes["a"].Y < nodes["b"].Y && nodes["b"].Y < nodes["c"].Y, $"{direction} 依連線方向前進");
+        }
+        string Others() => string.Join(";", data.ReadBoard("b")!.Nodes.Where(n => n.Id is not ("g" or "m1" or "m2")).Select(n => $"{n.X},{n.Y}"));
+        var others = Others();
+        var again = Run(data, "auto_layout_board", """{"boardId":"b","scope":"group","groupId":"g"}""");
+        Check((int)again["movedCount"]! > 0 && Others() == others, "scope=group 只動群組成員");
+    }
+
+    static void Themes()
+    {
+        var problems = ThemeFiles.BuiltIn.SelectMany(t => ThemeFiles.ContrastProblems(t).Select(p => $"{t.Id} {p}")).ToList();
+        foreach (var theme in ThemeFiles.BuiltIn) ThemeFiles.Check(theme);
+        Check(ThemeFiles.BuiltIn.Count == 9, "9 款內建主題都合法");
+        Console.WriteLine($"     內建主題的對比提醒：{(problems.Count == 0 ? "無" : string.Join("；", problems))}");
+
+        var data = new MemoryData();
+        Throws("INVALID_ARGS", "內建主題不能改", () => Run(data, "save_theme", """{"themeId":"plum","name":"x"}"""));
+        var made = Run(data, "save_theme", """{"name":"薄荷","basedOn":"ocean","colors":{"Accent":"#2DD4BF"},"radius":{"card":4}}""")["theme"]!;
+        var ocean = ThemeFiles.BuiltIn.First(t => t.Id == "ocean");
+        var saved = data.CustomThemes().Themes[0];
+        Check(saved.Colors.Count(c => ocean.Colors[c.Key] != c.Value) == 1 && saved.Radius["card"] == 4 && saved.Radius["root"] == ocean.Radius["root"] && saved.BasedOn == "ocean", "只改有傳的值，其餘沿用原主題");
+        Check(ocean.Colors["Accent"] == "#38BDF8", "複製不會動到內建主題");
+        foreach (var bad in new[] { "red", "#12345", "#112233 #445566 145" })
+            Throws("INVALID_ARGS", $"擋下不合法的顏色 {bad}", () => Run(data, "save_theme", $$"""{"name":"x","colors":{"Text":"{{bad}}"} }"""));
+        Throws("INVALID_ARGS", "底色必須不透明", () => Run(data, "save_theme", """{"name":"x","colors":{"DialogPanel":"#80112233"}}"""));
+        Throws("INVALID_ARGS", "字型不收路徑", () => Run(data, "save_theme", """{"name":"x","font":"file:///C:/x/#Font"}"""));
+        var dim = Run(data, "save_theme", $$"""{"themeId":"{{made["id"]}}","colors":{"Text":"#0F1826","RootBackground":"#112233 #445566 145"},"expectedRevision":"{{made["revision"]}}"}""");
+        Check(((JsonArray)dim["contrastProblems"]!).Any(p => ((string)p!).StartsWith("Text on DialogPanel")), "看不清楚的文字會提醒");
+        Throws("REVISION_CONFLICT", "主題的 revision 衝突", () => Run(data, "save_theme", $$"""{"themeId":"{{made["id"]}}","name":"y","expectedRevision":"{{made["revision"]}}"}"""));
+        Check((string)Run(data, "get_theme", "{}")["theme"]!["id"]! == "plum" && (string)Run(data, "apply_theme", $$"""{"themeId":"{{made["id"]}}"}""")["currentThemeId"]! == data.CurrentTheme, "讀取與切換目前主題");
+    }
+
+    #endregion
+
+    #region 透過 stdio
+
+    // 另外啟動一個 DeskHub.Mcp，和真正的 AI 工具一樣從 stdio 對話。
+    sealed class Client : IDisposable
+    {
+        readonly Process process;
+        int nextId;
+
+        public Client(string dataDir)
+        {
+            var info = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = new UTF8Encoding(false),
+            };
+            info.Environment["DESKHUB_DATA_DIR"] = dataDir;
+            process = Process.Start(info)!;
+        }
+
+        public Task SendAsync(string line) => process.StandardInput.WriteLineAsync(line);
+        public async Task<JsonObject> ReadAsync() => (JsonObject)Wire.Parse(await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20)) ?? "null")!;
+
+        public async Task<JsonObject> RequestAsync(string method, string parameters = "{}")
+        {
+            var id = ++nextId;
+            await SendAsync($$"""{"jsonrpc":"2.0","id":{{id}},"method":"{{method}}","params":{{parameters}}}""");
+            var reply = await ReadAsync();
+            return (int?)reply["id"] == id ? reply : throw new InvalidDataException($"id 對不上：{Wire.Text(reply)}");
+        }
+
+        // 成功時回傳工具的 JSON；isError 時回傳 {"error": 文字}。
+        public async Task<JsonObject> CallAsync(string tool, string arguments = "{}")
+        {
+            var result = (await RequestAsync("tools/call", $$"""{"name":"{{tool}}","arguments":{{arguments}}}"""))["result"]!;
+            var text = (string)result["content"]![0]!["text"]!;
+            return (bool?)result["isError"] == true ? new() { ["error"] = text } : Args(text);
+        }
+
+        public void Dispose()
+        {
+            process.StandardInput.Close(); // 用戶端關掉 stdin，伺服器就該自己結束
+            Check(process.WaitForExit(5000) && process.ExitCode == 0, "stdin 關閉後正常結束");
+            process.Dispose();
+        }
+    }
+
+    static async Task ToolsAsync(Client client, string mode, string boardId)
+    {
+        var note = await client.CallAsync("create_note", """{"content":"買牛奶\n兩瓶 🥛","colorTag":"amber"}""");
+        Check((string?)note["mode"] == mode && (string?)note["note"]?["content"] == "買牛奶\n兩瓶 🥛", $"{mode} 新增隨手記");
+        var noteId = (string)note["note"]!["id"]!;
+        var updated = await client.CallAsync("update_note", $$"""{"id":"{{noteId}}","pinned":true,"expectedRevision":"{{note["note"]!["revision"]}}"}""");
+        Check((bool?)updated["note"]?["pinned"] == true, $"{mode} 修改隨手記");
+        Check(((string?)(await client.CallAsync("update_note", $$"""{"id":"{{noteId}}","title":"x","expectedRevision":"000000000000"}"""))["error"])?.StartsWith("REVISION_CONFLICT") == true, $"{mode} revision 衝突");
+        Check(((string?)(await client.CallAsync("update_note", """{"id":"nope"}"""))["error"])?.StartsWith("NOT_FOUND") == true, $"{mode} 找不到 ID");
+        var task = await client.CallAsync("promote_note_to_task", $$"""{"noteId":"{{noteId}}","dueDate":"2026-12-31"}""");
+        var taskId = (string?)task["task"]?["id"];
+        Check((string?)task["task"]?["title"] == "買牛奶", $"{mode} 隨手記轉任務");
+        Check((int?)(await client.CallAsync("upsert_task", $$"""{"id":"{{taskId}}","column":1,"steps":[{"name":"出門","done":false}]}"""))["task"]?["column"] == 1, $"{mode} 更新任務");
+        Check((int?)(await client.CallAsync("list_tasks", """{"dueFrom":"2026-12-31","dueTo":"2026-12-31"}"""))["count"] == 1, $"{mode} 依截止日列任務");
+
+        Check(((JsonArray)(await client.CallAsync("list_boards"))["boards"]!).Any(b => (string)b!["id"]! == boardId), $"{mode} 列出白板");
+        var ops = await client.CallAsync("apply_board_ops", $$"""
+            {"boardId":"{{boardId}}","ops":[{"type":"add_node","kind":"task","title":"-","tempId":"a","linkedTaskId":"{{taskId}}"},{"type":"add_node","kind":"text","title":"備忘","tempId":"b"},{"type":"connect","fromId":"a","toId":"b"}]}
+            """.ReplaceLineEndings(" "));
+        Check((ops["applied"] as JsonArray)?.Count == 3, $"{mode} 批次修改白板");
+        var layout = await client.CallAsync("auto_layout_board", $$"""{"boardId":"{{boardId}}","expectedRevision":"{{ops["revision"]}}"}""");
+        Check((string?)layout["mode"] == mode && layout["movedCount"] != null, $"{mode} 自動排版");
+        var board = await client.CallAsync("get_board", $$"""{"boardId":"{{boardId}}","includeGeometry":true}""");
+        Check((string?)board["board"]?["revision"] == (string?)layout["revision"] && (string?)board["board"]?["nodes"]?[0]?["title"] == "買牛奶", $"{mode} 讀回白板");
+    }
+
+    static async Task ThemeToolsAsync(Client client, string mode, string dir)
+    {
+        var made = await client.CallAsync("save_theme", """{"name":"測試主題","basedOn":"m3","colors":{"Accent":"#7DD3FC"}}""");
+        var id = (string?)made["theme"]?["id"];
+        Check((string?)made["mode"] == mode && File.Exists(Path.Combine(dir, "themes", id + ".json")), $"{mode} 新增自訂主題");
+        Check((string?)(await client.CallAsync("apply_theme", $$"""{"themeId":"{{id}}"}"""))["currentThemeId"] == id, $"{mode} 套用主題");
+        var settings = Args(File.ReadAllText(Path.Combine(dir, "settings.json")));
+        Check((string?)settings["Theme"] == id && (string?)settings["LastBoardId"] == "keep", $"{mode} 只改 settings.json 的 Theme");
+        Check((bool?)(await client.CallAsync("save_theme", $$"""{"themeId":"{{id}}","colors":{"Text":"#FFFFFF"} }"""))["created"] == false, $"{mode} 修改使用中的主題");
+        File.WriteAllText(Path.Combine(dir, "themes", "hand.json"), """{"name":"手寫","basedOn":"paper","colors":{"Accent":"#7C3AED"}}""");
+        File.WriteAllText(Path.Combine(dir, "themes", "bad.json"), """{"name":"壞","colors":{"Text":"nope"}}""");
+        var list = await client.CallAsync("list_themes");
+        Check(((JsonArray)list["themes"]!).Count == 11 && ((string?)list["warning"])?.Contains("bad.json") == true, $"{mode} 讀得到手寫主題，壞檔略過並提醒");
+    }
+
+    static async Task OfflineAsync(string dir)
+    {
+        Directory.CreateDirectory(Path.Combine(dir, "boards"));
+        File.WriteAllText(Path.Combine(dir, "boards", "index.json"), """[{"Id":"b1","Name":"測試"}]""");
+        File.WriteAllText(Path.Combine(dir, "boards", "b1.json"), """{"Id":"b1","Name":"測試"}""");
+
+        using (var client = new Client(dir))
+        {
+            var init = await client.RequestAsync("initialize", """{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}""");
+            Check((string?)init["result"]?["protocolVersion"] == "2024-11-05" && (string?)init["result"]?["serverInfo"]?["name"] == "deskhub-mcp", "initialize 相容舊版協議");
+            Check((string?)(await client.RequestAsync("initialize", """{"protocolVersion":"2099-01-01"}"""))["result"]?["protocolVersion"] == "2025-03-26", "initialize 協商版本");
+            await client.SendAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+            Check((await client.RequestAsync("ping"))["result"] is JsonObject { Count: 0 }, "notification 不回應，ping 回空物件");
+            Check((await client.RequestAsync("tools/list"))["result"]?["tools"] is JsonArray { Count: 14 }, "tools/list 列出 14 個工具");
+            Check((int?)(await client.RequestAsync("nope"))["error"]?["code"] == -32601, "未知 method");
+            Check((int?)(await client.RequestAsync("tools/call"))["error"]?["code"] == -32602, "缺少 params.name");
+            await client.SendAsync("{ broken");
+            Check((int?)(await client.ReadAsync())["error"]?["code"] == -32700, "JSON 解析失敗");
+            await ToolsAsync(client, "offline-file", "b1");
+            File.WriteAllText(Path.Combine(dir, "settings.json"), """{"LastBoardId":"keep"}""");
+            await ThemeToolsAsync(client, "offline-file", dir);
+        }
+
+        // 兩個實例同時寫
+        async Task Write(string who)
+        {
+            using var client = new Client(dir);
+            for (var i = 0; i < 25; i++) await client.CallAsync("create_note", $$"""{"content":"{{who}}{{i}}"}""");
+        }
+        await Task.WhenAll(Write("甲"), Write("乙"));
+        var notes = JsonSerializer.Deserialize<List<NoteItem>>(File.ReadAllText(Path.Combine(dir, "notes.json")), DataJson.Options)!;
+        Check(notes.Count(n => n.Content.StartsWith('甲')) == 25 && notes.Count(n => n.Content.StartsWith('乙')) == 25, "兩個實例併發寫入，50 則都在");
+
+        // 主程式開著但 Pipe 不通：不准改走離線
+        var hash = DataDir.Sha256Hex(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)).ToLowerInvariant(), 8);
+        using (new Mutex(true, $"DeskHub.single.{hash}"))
+        using (var client = new Client(dir))
+        {
+            var before = File.ReadAllText(Path.Combine(dir, "notes.json"));
+            var reply = await client.CallAsync("create_note", """{"content":"不該寫入"}""");
+            Check(((string?)reply["error"])?.Contains("IPC is busy") == true && File.ReadAllText(Path.Combine(dir, "notes.json")) == before, "DeskHub 開著但 Pipe 不通時回錯誤，不寫檔");
+        }
+
+        File.WriteAllText(Path.Combine(dir, "notes.json"), "{ broken");
+        using (var client = new Client(dir))
+            Check((await client.CallAsync("list_notes"))["warning"] != null && Directory.GetFiles(dir, "notes.json.bak-*").Length == 1, "損壞的資料檔會備份並附上 warning");
+    }
+
+    static async Task LiveAsync(string dir, string appPath)
+    {
+        Directory.CreateDirectory(Path.Combine(dir, "boards"));
+        File.WriteAllText(Path.Combine(dir, "boards", "index.json"), """[{"Id":"b1","Name":"測試"}]""");
+        File.WriteAllText(Path.Combine(dir, "boards", "b1.json"), """{"Id":"b1","Name":"測試"}""");
+        File.WriteAllText(Path.Combine(dir, "settings.json"), """{"LastBoardId":"keep"}""");
+        var info = new ProcessStartInfo(appPath);
+        info.Environment["DESKHUB_DATA_DIR"] = dir;
+        using var app = Process.Start(info)!;
+        try
+        {
+            using var client = new Client(dir);
+            var mode = "";
+            for (var i = 0; i < 60 && mode != "live-ipc"; i++)
+            {
+                mode = (string?)(await client.CallAsync("list_notes"))["mode"] ?? "";
+                await Task.Delay(250);
+            }
+            Check(mode == "live-ipc", "連上執行中的 DeskHub");
+            if (mode == "live-ipc")
+            {
+                await ToolsAsync(client, "live-ipc", "b1");
+                await ThemeToolsAsync(client, "live-ipc", dir);
+            }
+            Check(File.ReadAllText(Path.Combine(dir, "notes.json")).Contains("amber"), "即時模式由主程式存檔");
+        }
+        finally
+        {
+            app.Kill();
+            app.WaitForExit();
+        }
+    }
+
+    #endregion
+}

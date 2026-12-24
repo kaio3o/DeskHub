@@ -70,6 +70,10 @@ public partial class MainWindow : Window
         Loaded += (_, _) => KeepInsideScreen();
 
         Hub.Changed += Render;
+        Hub.ChangedWithSource += source =>
+        {
+            if (source is ChangeSource.Notes or ChangeSource.Unknown && editingNoteId == null) RenderNotes();
+        };
         GoogleCalendarService.StateChanged += RenderGooglePill;
         Render();
         RenderNotes();

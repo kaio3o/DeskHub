@@ -1,81 +1,7 @@
-using System.IO;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace DeskHub;
-
-class Step
-{
-    public string Name { get; set; } = "";
-    public bool Done { get; set; }
-}
-
-class TodoTask
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Title { get; set; } = "";
-    public int Column { get; set; } // 0 待處理, 1 進行中, 2 已完成
-    public bool InBacklog { get; set; } // 待辦池：無限期，拖進看板才算待處理
-    public DateTime? CompletedAt { get; set; }
-    public DateTime? DueDate { get; set; }
-    public string Note { get; set; } = "";
-    public List<Step> Steps { get; set; } = [];
-    public string? GoogleEventId { get; set; }
-    public string? GoogleCalendarId { get; set; }
-    public DateTime? GoogleSyncedAt { get; set; }
-    public string ColorTag { get; set; } = "";
-    public List<string> Attachments { get; set; } = [];
-
-    [JsonIgnore]
-    public bool IsDone => Column == 2;
-    [JsonIgnore]
-    public bool IsOverdue => !IsDone && DueDate is DateTime d && d.Date < DateTime.Today;
-
-    public void SetColumn(int column)
-    {
-        if (column == Column) return;
-        Column = column;
-        CompletedAt = column == 2 ? DateTime.Now : null;
-    }
-}
-
-// One value in one local JSON file.
-class JsonStore<T> where T : new()
-{
-    static readonly JsonSerializerOptions Options = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
-        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals, // 未排位的隨手記座標是 NaN
-    };
-    readonly string path;
-    public T Value { get; } = new();
-    public string? Warning { get; }
-
-    public JsonStore(string path)
-    {
-        this.path = path;
-        if (!File.Exists(path)) return;
-        // Read errors other than bad JSON propagate, so an unreadable file is never overwritten with an empty one.
-        try { Value = JsonSerializer.Deserialize<T>(File.ReadAllText(path), Options) ?? new(); }
-        catch (JsonException)
-        {
-            var backup = $"{path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
-            File.Move(path, backup);
-            Warning = "資料檔損壞，原檔已改名保留：" + backup;
-        }
-    }
-
-    public void Save()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        // Write beside, then swap: a crash mid-write leaves the old file intact.
-        File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(Value, Options));
-        File.Move(path + ".tmp", path, overwrite: true);
-    }
-}
 
 class GoogleEvent
 {
@@ -203,38 +129,5 @@ static class NaturalDateParser
         cleanedTitle = Regex.Replace(input.Replace(matched, " "), @"\s{2,}", " ").Trim();
         if (string.IsNullOrWhiteSpace(cleanedTitle)) cleanedTitle = input.Trim();
         return true;
-    }
-}
-
-class NoteItem
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Title { get; set; } = ""; // 選填的短標題；空白時便利貼顯示建立時間
-    public string Content { get; set; } = "";
-    public bool Pinned { get; set; }
-    public string ColorTag { get; set; } = "";
-    public DateTime CreatedAt { get; set; } = DateTime.Now;
-
-    // 紙條牆自由畫布座標與外觀（舊版 notes.json 缺欄位時自動使用預設值，double.IsNaN 表示尚未排位）
-    public double X { get; set; } = double.NaN;
-    public double Y { get; set; } = double.NaN;
-    public double Width { get; set; } = 220;
-    public double Height { get; set; } = 160;
-    public double Rotation { get; set; }
-    public int ZIndex { get; set; }
-
-    [JsonIgnore]
-    public bool HasBoardPosition => !double.IsNaN(X) && !double.IsNaN(Y) && !double.IsInfinity(X) && !double.IsInfinity(Y);
-
-    // 有標題就用標題，否則第一行當任務名稱；其餘文字留在備註。整張空白時沒有東西可轉。
-    public TodoTask? ToTask()
-    {
-        var (title, rest) = (Title.Trim(), Content.Trim());
-        if (title.Length == 0)
-        {
-            var lines = rest.Split('\n', 2);
-            (title, rest) = (lines[0].Trim(), lines.Length > 1 ? lines[1].Trim() : "");
-        }
-        return title.Length == 0 ? null : new TodoTask { Title = title, Note = rest, InBacklog = true };
     }
 }

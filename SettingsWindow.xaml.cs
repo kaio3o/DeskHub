@@ -31,6 +31,7 @@ public partial class SettingsWindow : Window
     SettingsWindow()
     {
         InitializeComponent();
+        ThemeManager.Reload(); // 手動放進 themes 資料夾的主題，打開設定就看得到
         var s = Settings.Current;
         BuildThemeCards();
         BuildAccentSwatches();
@@ -65,6 +66,8 @@ public partial class SettingsWindow : Window
         };
         ready = true;
     }
+
+    public static void RefreshThemes() => open?.BuildThemeCards();
 
     static App App => (App)Application.Current;
 
@@ -154,7 +157,6 @@ public partial class SettingsWindow : Window
             {
                 if (id == ThemeManager.Current.Id) return;
                 App.ApplyTheme(id);
-                BuildThemeCards();
             };
 
             ThemeGrid.Children.Add(card);
@@ -204,7 +206,6 @@ public partial class SettingsWindow : Window
         suppressAccentHex = false;
 
         App.ApplyTheme(ThemeManager.Current.Id);
-        BuildThemeCards();
         BuildAccentSwatches();
         UpdateResetAccentButton();
     }
@@ -218,7 +219,6 @@ public partial class SettingsWindow : Window
             Settings.Current.AccentOverride = null;
             Settings.Current.Save();
             App.ApplyTheme(ThemeManager.Current.Id);
-            BuildThemeCards();
             BuildAccentSwatches();
             UpdateResetAccentButton();
             return;
@@ -228,7 +228,6 @@ public partial class SettingsWindow : Window
             Settings.Current.AccentOverride = text.ToUpperInvariant();
             Settings.Current.Save();
             App.ApplyTheme(ThemeManager.Current.Id);
-            BuildThemeCards();
             BuildAccentSwatches();
             UpdateResetAccentButton();
         }

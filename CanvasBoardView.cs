@@ -266,6 +266,19 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         BoardStore.SaveBoard(board);
     }
 
+    // 換成外部改好的內容；和自己的修改一樣可以復原。不是目前這塊白板時回傳 false。
+    public bool TryReplace(BoardData updated)
+    {
+        if (updated.Id != board.Id) return false;
+        DismissQuickCreateCard();
+        (board.Nodes, board.Edges) = (updated.Nodes, updated.Edges);
+        selection.IntersectWith(board.Nodes.Select(n => n.Id));
+        SaveBoard();
+        updated.UpdatedAt = board.UpdatedAt;
+        RenderBoard();
+        return true;
+    }
+
     public void AddOrFocusTaskNode(TodoTask task, Point? at = null)
     {
         var existing = board.Nodes.FirstOrDefault(n => n.LinkedTaskId == task.Id);
