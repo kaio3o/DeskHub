@@ -4,6 +4,8 @@
 
 桌面層視窗固定在桌面最底層（其他視窗之下，按 `Win+D` 也不會消失），右上角可隨時開啟獨立的工作站視窗，且桌面看板與工作站視窗（含所有分頁與彈窗）即時共用同一套 9 款外觀主題。
 
+也可以讓 Claude、Codex、Cursor、Antigravity 等 AI 工具直接整理任務、隨手記和白板，或調整主題配色，設定方式見[讓 AI 工具操作 DeskHub](#讓-ai-工具操作-deskhubmcp)。
+
 ## 畫面預覽
 
 ### 桌面層看板
@@ -196,7 +198,21 @@ dotnet publish DeskHub.Mcp -c Release -r win-x64 --self-contained true -p:Publis
 
 ## 讓 AI 工具操作 DeskHub（MCP）
 
-`DeskHub.Mcp.exe` 是標準的 MCP `stdio` 伺服器，讓 Claude Desktop、Codex、Cursor、Antigravity 等工具讀寫隨手記、任務和白板，也能調整外觀主題。它和 `DeskHub.exe` 放在同一個資料夾，把完整路徑加進 AI 工具的設定就能用（反斜線要寫兩個）：
+`DeskHub.Mcp.exe` 是標準的 MCP `stdio` 伺服器，讓 Claude Desktop、Codex、Cursor、Antigravity 等工具讀寫隨手記、任務和白板，也能調整外觀主題。它和 `DeskHub.exe` 放在同一個資料夾，把完整路徑加進 AI 工具的設定就能用。
+
+**Claude Code**
+
+```powershell
+claude mcp add --scope user deskhub -- "C:\你的資料夾\DeskHub\DeskHub.Mcp.exe"
+```
+
+**Codex**
+
+```powershell
+codex mcp add deskhub -- "C:\你的資料夾\DeskHub\DeskHub.Mcp.exe"
+```
+
+**Claude Desktop、Cursor、Antigravity** 在 MCP 設定檔加入（反斜線要寫兩個）：
 
 ```json
 {
@@ -205,6 +221,19 @@ dotnet publish DeskHub.Mcp -c Release -r win-x64 --self-contained true -p:Publis
   }
 }
 ```
+
+重新啟動 AI 工具後，問它「列出我的 DeskHub 白板」，有列出來就是設定成功。其他用法例如：
+
+- 「把這份會議紀錄整理成任務，放進待辦池」
+- 「在專案白板上畫出這個功能的流程，再自動排列」
+- 「以午夜深海為底，做一款薄荷綠的主題並套用」
+
+| 類別 | 工具 |
+|---|---|
+| 隨手記 | `list_notes`、`create_note`、`update_note`、`promote_note_to_task` |
+| 任務 | `list_tasks`、`upsert_task` |
+| 白板 | `list_boards`、`get_board`、`apply_board_ops`、`auto_layout_board` |
+| 外觀主題 | `list_themes`、`get_theme`、`save_theme`、`apply_theme` |
 
 - DeskHub 開著時會即時更新畫面；沒開時直接讀寫資料檔。DeskHub 開著卻連不上時只回錯誤，不會改檔案。
 - 正在打字、拖曳或開著對話框時，AI 的修改會等最多 5 秒，還沒空就請它稍後再試。
