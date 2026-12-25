@@ -262,12 +262,16 @@ codex mcp add deskhub -- "C:\你的資料夾\DeskHub\DeskHub.Mcp.exe"
 |---|---|
 | `todo.json` | 任務（看板和待辦池） |
 | `notes.json` | 隨手記，一則一筆 |
+| `boards\` | 專案白板與子白板，一塊一檔；`index.json` 是白板清單 |
+| `attachments\` | 白板上的圖片與檔案 |
 | `settings.json` | 設定、使用中的主題與視窗位置 |
 | `themes\` | 自訂主題，一檔一款 |
 | `gcal_cache.json`、`gcal_deletes.json` | Google 日曆快取與待刪除佇列 |
 | `google_auth.dat` | Google 登入憑證，以 Windows DPAPI 加密 |
 
-要備份，複製 `todo.json` 和 `notes.json` 就夠了。
+要備份，先結束 DeskHub，再複製 `todo.json`、`notes.json`、`boards\` 和 `attachments\`；想保留設定與自訂主題，也一起複製 `settings.json` 和 `themes\`。
+
+檔案損壞時，DeskHub 會把原檔改名成 `.bak-日期時間` 留在原地。
 
 ## 自我檢查
 

@@ -202,10 +202,11 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     {
         if (navStack.Count == 1 && entry.Id == board.Id) return;
         DismissQuickCreateCard();
+        if (LoadReadable(entry.Id, entry.Name) is not { } next) return;
         FlushSave();
         var order = BoardStore.LoadTopLevelIndex().Select(b => b.Id).ToList();
         var direction = order.IndexOf(entry.Id) >= order.IndexOf(navStack[0].BoardId) ? 1 : -1;
-        board = BoardStore.LoadBoard(entry.Id, entry.Name);
+        board = next;
         Settings.Current.LastBoardId = board.Id;
         Settings.Current.Save();
         navStack.Clear();
@@ -219,11 +220,22 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         Motion.Slide(viewport, direction * 48, 0, 240);
     }
 
+    const string UnreadText = "暫時讀不到這塊白板，可能正被其他程式使用。原檔沒有改動，請稍後再試。";
+
+    BoardData? LoadReadable(string id, string name)
+    {
+        var loaded = BoardStore.LoadBoard(id, name);
+        if (!loaded.Unread) return loaded;
+        SetStatus(UnreadText);
+        return null;
+    }
+
     void EnterChildBoard(BoardNode node)
     {
         DismissQuickCreateCard();
         FlushSave();
         var child = BoardStore.OpenOrCreateChildBoard(board, node);
+        if (child.Unread) { SetStatus(UnreadText); return; }
         board = child;
         navStack.Add((child.Id, child.Name));
         selectedNodeId = null;
@@ -238,10 +250,11 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     {
         if (idx < 0 || idx >= navStack.Count) return;
         DismissQuickCreateCard();
-        FlushSave();
         var target = navStack[idx];
+        FlushSave();
+        if (LoadReadable(target.BoardId, target.Name) is not { } next) return;
         navStack.RemoveRange(idx + 1, navStack.Count - idx - 1);
-        board = BoardStore.LoadBoard(target.BoardId, target.Name);
+        board = next;
         selectedNodeId = null;
         hoveredNodeId = null;
         RenderBoardTabs();
@@ -257,7 +270,21 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     {
         if (!dirty) return;
         dirty = false;
+        if (board.Unread) ReloadUnread();
         RenderBoard();
+    }
+
+    // 開啟工作站時白板正好讀不到：每次重新顯示都再試一次。
+    void ReloadUnread()
+    {
+        board = BoardStore.EnsureDefaultBoard();
+        dirty = board.Unread;
+        if (board.Unread) { SetStatus(UnreadText); return; }
+        navStack.Clear();
+        navStack.Add((board.Id, board.Name));
+        RenderBoardTabs();
+        RenderBreadcrumbs();
+        ApplyViewportFromBoard();
     }
 
     public void FlushSave()
@@ -269,7 +296,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     // 換成外部改好的內容；和自己的修改一樣可以復原。不是目前這塊白板時回傳 false。
     public bool TryReplace(BoardData updated)
     {
-        if (updated.Id != board.Id) return false;
+        if (updated.Id != board.Id || board.Unread) return false;
         DismissQuickCreateCard();
         (board.Nodes, board.Edges) = (updated.Nodes, updated.Edges);
         selection.IntersectWith(board.Nodes.Select(n => n.Id));
@@ -595,9 +622,19 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     void CleanupUnusedAttachments()
     {
-        var (removed, freed) = AttachmentStore.CleanupOrphans();
-        var kb = Math.Round(freed / 1024.0, 1);
-        SetStatus(removed == 0 ? "目前沒有未引用的附件。" : $"已清理 {removed} 個未引用附件（釋放 {kb} KB）。");
+        List<FileInfo> orphans;
+        try { orphans = AttachmentStore.FindOrphans(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            SetStatus("有白板或任務檔讀不到，為了避免誤刪，這次沒有清理。");
+            return;
+        }
+        if (orphans.Count == 0) { SetStatus("目前沒有未引用的附件。"); return; }
+        var kb = Math.Round(orphans.Sum(f => f.Length) / 1024.0, 1);
+        if (!Dialogs.Confirm(Window.GetWindow(this), $"清理 {orphans.Count} 個附件？",
+            $"這些檔案（共 {kb} KB）沒有任何白板或任務使用，會移到資源回收筒。剛刪除、還想用 Ctrl+Z 復原的圖片也算在內。", "移到資源回收筒")) return;
+        var moved = AttachmentStore.Recycle(orphans);
+        SetStatus($"已把 {moved} 個附件移到資源回收筒{(moved < orphans.Count ? $"，{orphans.Count - moved} 個無法移動" : "")}。");
     }
 
     void PasteFromClipboard()

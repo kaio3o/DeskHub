@@ -68,6 +68,18 @@ static class AtomicFile
 {
     static readonly int[] RetryMs = [50, 150, 300];
 
+    public static string Read(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllText(path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException && attempt < RetryMs.Length)
+            {
+                Thread.Sleep(RetryMs[attempt]);
+            }
+        }
+    }
+
     // Write beside, then swap: a crash mid-write leaves the old file intact.
     public static void Write(string path, string content)
     {
@@ -100,7 +112,7 @@ class JsonStore<T> where T : new()
         this.path = path;
         if (!File.Exists(path)) return;
         // Read errors other than bad JSON propagate, so an unreadable file is never overwritten with an empty one.
-        try { Value = JsonSerializer.Deserialize<T>(File.ReadAllText(path), DataJson.Options) ?? new(); }
+        try { Value = JsonSerializer.Deserialize<T>(AtomicFile.Read(path), DataJson.Options) ?? new(); }
         catch (JsonException)
         {
             var backup = $"{path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
@@ -115,7 +127,7 @@ class JsonStore<T> where T : new()
 // 白板檔案：boards/index.json 與 boards/{boardId}.json。讀不到或壞掉時拋例外，由呼叫端決定怎麼處理。
 static class BoardFiles
 {
-    static string BoardsDir => Path.Combine(DataDir.Dir, "boards");
+    public static string BoardsDir => Path.Combine(DataDir.Dir, "boards");
     public static string IndexPath => Path.Combine(BoardsDir, "index.json");
     public static string BoardPath(string id) => Path.Combine(BoardsDir, $"{SanitizeId(id)}.json");
 
@@ -123,7 +135,7 @@ static class BoardFiles
         string.Concat(id.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'));
 
     public static List<BoardIndexEntry> ReadIndex() =>
-        File.Exists(IndexPath) ? JsonSerializer.Deserialize<List<BoardIndexEntry>>(File.ReadAllText(IndexPath), DataJson.Options) ?? [] : [];
+        File.Exists(IndexPath) ? JsonSerializer.Deserialize<List<BoardIndexEntry>>(AtomicFile.Read(IndexPath), DataJson.Options) ?? [] : [];
 
     public static void SaveIndex(List<BoardIndexEntry> entries) =>
         AtomicFile.Write(IndexPath, JsonSerializer.Serialize(entries, DataJson.Options));
@@ -133,7 +145,7 @@ static class BoardFiles
     {
         var path = BoardPath(id);
         if (!File.Exists(path)) return null;
-        var board = JsonSerializer.Deserialize<BoardData>(File.ReadAllText(path), DataJson.Options);
+        var board = JsonSerializer.Deserialize<BoardData>(AtomicFile.Read(path), DataJson.Options);
         if (board == null) return null;
         board.Id = string.IsNullOrWhiteSpace(board.Id) ? id : board.Id;
         board.Zoom = Math.Clamp(board.Zoom <= 0 || double.IsNaN(board.Zoom) ? 1.0 : board.Zoom, 0.2, 3.0);
@@ -142,10 +154,15 @@ static class BoardFiles
         return board;
     }
 
-    public static void SaveBoard(BoardData board, List<BoardIndexEntry> index)
+    public static void WriteBoard(BoardData board)
     {
         board.UpdatedAt = DateTime.Now;
         AtomicFile.Write(BoardPath(board.Id), JsonSerializer.Serialize(board, DataJson.Options));
+    }
+
+    public static void SaveBoard(BoardData board, List<BoardIndexEntry> index)
+    {
+        WriteBoard(board);
 
         var existing = index.FirstOrDefault(x => x.Id == board.Id);
         if (existing == null)

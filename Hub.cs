@@ -30,7 +30,7 @@ static class Hub
     public static List<PendingGoogleDelete> PendingGoogleDeletes => pendingDeletes.Value;
     public static List<NoteItem> Notes => notes.Value;
     public static TodoTask? Dragged { get; set; }
-    public static string Status { get; private set; } = todos.Warning ?? notes.Warning ?? "";
+    public static string Status { get; private set; } = todos.Warning ?? notes.Warning ?? Settings.Warning ?? "";
     public static event Action? Changed;
     public static event Action<ChangeSource>? ChangedWithSource;
 

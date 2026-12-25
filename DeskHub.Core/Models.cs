@@ -124,6 +124,10 @@ sealed class BoardData
     public List<BoardNode> Nodes { get; set; } = [];
     public List<BoardEdge> Edges { get; set; } = [];
 
+    // 檔案還在但讀不到時的空白替身：只供顯示，絕不能存檔，否則會蓋掉原檔。
+    [JsonIgnore]
+    public bool Unread { get; init; }
+
     // Cycle-safe BFS：避免手動拉線產生環狀參照導致遞迴爆堆疊
     public HashSet<string> GetSubtreeNodeIds(string rootId)
     {

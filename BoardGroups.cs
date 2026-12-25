@@ -257,6 +257,7 @@ sealed partial class CanvasBoardView
     void SendNodes(List<BoardNode> nodes, BoardData target, string? entryId = null, Point? near = null)
     {
         if (nodes.Count == 0) return;
+        if (board.Unread || target.Unread) { SetStatus(UnreadText); RenderBoard(); return; } // 目的地存不進去，節點不能離開這裡
         var before = saved;
         var ids = nodes.Select(n => n.Id).ToHashSet();
         var inner = board.Edges.Where(e => ids.Contains(e.FromId) && ids.Contains(e.ToId)).ToList();
@@ -297,8 +298,10 @@ sealed partial class CanvasBoardView
         board.Edges = board.Edges.Where(e => e.FromId != e.ToId).DistinctBy(e => (e.FromId, e.ToId)).ToList();
     }
 
-    void ReplayTransfers(string from, string to)
+    // 有目的地讀不到就什麼都不做，回傳 false。
+    bool ReplayTransfers(string from, string to)
     {
+        if (transfers.Any(t => (t.After == from && t.Before == to || t.Before == from && t.After == to) && BoardStore.LoadBoard(t.ChildId).Unread)) return false;
         foreach (var t in transfers)
         {
             var back = t.After == from && t.Before == to;
@@ -314,6 +317,7 @@ sealed partial class CanvasBoardView
             }
             BoardStore.SaveBoard(child);
         }
+        return true;
     }
 
     // 拖曳中：滑鼠停在別的任務卡片上時標示它，放開就收進它的子白板。

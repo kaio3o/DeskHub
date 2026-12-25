@@ -1,37 +1,62 @@
 using System.IO;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
+using Microsoft.VisualBasic.FileIO;
 
 namespace DeskHub;
 
 // 白板檔案與附件管理：boards/{boardId}.json 與 attachments/{guid}.{ext}
 static class BoardStore
 {
-    public static List<BoardIndexEntry> LoadIndex()
+    // 只供顯示；要改索引的地方用 TryLoadIndex，讀不到時不能拿空清單存回去。
+    public static List<BoardIndexEntry> LoadIndex() => TryLoadIndex() ?? [];
+
+    public static List<BoardIndexEntry>? TryLoadIndex()
     {
-        try { return BoardFiles.ReadIndex(); }
-        catch (JsonException)
+        try
         {
-            BackupCorruptFile(BoardFiles.IndexPath);
-            return [];
+            try { return BoardFiles.ReadIndex(); }
+            catch (JsonException)
+            {
+                var rebuilt = RebuildIndex();
+                BackupCorruptFile(BoardFiles.IndexPath);
+                BoardFiles.SaveIndex(rebuilt);
+                return rebuilt;
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    // 索引壞掉時從白板檔重建，白板才不會全部從畫面上消失；分頁順序和「已收起」救不回來。
+    static List<BoardIndexEntry> RebuildIndex()
+    {
+        var index = new List<BoardIndexEntry>();
+        foreach (var file in Directory.GetFiles(BoardFiles.BoardsDir, "*.json").Where(f => f != BoardFiles.IndexPath))
         {
-            return [];
+            try
+            {
+                if (BoardFiles.ReadBoard(Path.GetFileNameWithoutExtension(file)) is { } b)
+                    index.Add(new BoardIndexEntry { Id = b.Id, Name = b.Name, ParentBoardId = b.ParentBoardId, UpdatedAt = b.UpdatedAt });
+            }
+            catch (JsonException) { } // 這塊也壞了，檔案留在原地
         }
+        return index;
     }
 
     public static BoardData LoadBoard(string id, string fallbackName = "我的工作站白板")
     {
-        try { return BoardFiles.ReadBoard(id) ?? new BoardData { Id = id, Name = fallbackName }; }
-        catch (JsonException)
+        try
         {
-            BackupCorruptFile(BoardFiles.BoardPath(id));
-            return new BoardData { Id = id, Name = fallbackName };
+            try { return BoardFiles.ReadBoard(id) ?? new BoardData { Id = id, Name = fallbackName }; }
+            catch (JsonException)
+            {
+                BackupCorruptFile(BoardFiles.BoardPath(id));
+                return new BoardData { Id = id, Name = fallbackName };
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return new BoardData { Id = id, Name = fallbackName };
+            return new BoardData { Id = id, Name = fallbackName, Unread = true };
         }
     }
 
@@ -49,10 +74,12 @@ static class BoardStore
     {
         if (taskBoards != null) return taskBoards;
         var map = new Dictionary<string, (string, string)>();
-        foreach (var (board, name, _) in Reachable())
+        var boards = Reachable();
+        foreach (var (board, name, _) in boards)
             foreach (var node in board.Nodes)
                 if (!string.IsNullOrEmpty(node.LinkedTaskId)) map.TryAdd(node.LinkedTaskId, (board.Id, name));
-        return taskBoards = map;
+        if (!boards.Any(x => x.Board.Unread)) taskBoards = map; // 有白板讀不到時不快取，下次再試
+        return map;
     }
 
     // 從頂層白板一路到這塊子白板。
@@ -67,8 +94,10 @@ static class BoardStore
 
     public static void SaveBoard(BoardData board)
     {
+        if (board.Unread) return;
         taskBoards = null;
-        BoardFiles.SaveBoard(board, LoadIndex());
+        if (TryLoadIndex() is { } index) BoardFiles.SaveBoard(board, index);
+        else BoardFiles.WriteBoard(board); // 索引暫時讀不到：先保住內容，下次存檔再補進索引
     }
 
     public static List<BoardIndexEntry> LoadTopLevelIndex() =>
@@ -112,22 +141,23 @@ static class BoardStore
         {
             try { File.Delete(path); } catch { }
         }
-        var index = LoadIndex();
-        index.RemoveAll(x => x.Id == id);
-        BoardFiles.SaveIndex(index);
+        EditIndex(index => index.RemoveAll(x => x.Id == id));
     }
 
-    public static void EditIndex(Action<List<BoardIndexEntry>> edit)
+    // 索引讀不到時不動它，回傳 false。
+    public static bool EditIndex(Action<List<BoardIndexEntry>> edit)
     {
-        var index = LoadIndex();
+        if (TryLoadIndex() is not { } index) return false;
         edit(index);
         BoardFiles.SaveIndex(index);
+        return true;
     }
 
     // 連子白板一起複製。節點換新 Id 並脫離任務，和複製節點的規則一致。
     public static BoardData Duplicate(string id, string name, string? parentId = null)
     {
         var copy = LoadBoard(id, name);
+        if (copy.Unread) throw new IOException($"讀不到「{name}」。");
         copy.Id = Guid.NewGuid().ToString("N");
         (copy.Name, copy.ParentBoardId, copy.CreatedAt) = (name, parentId, DateTime.Now);
         var ids = copy.Nodes.ToDictionary(n => n.Id, _ => Guid.NewGuid().ToString("N"));
@@ -156,7 +186,9 @@ static class BoardStore
 
     public static BoardData EnsureDefaultBoard()
     {
-        var top = LoadTopLevelIndex();
+        // 讀不到不等於沒有白板，這時不能新建一塊
+        if (TryLoadIndex() is not { } index) return new BoardData { Id = Settings.Current.LastBoardId, Name = "專案白板", Unread = true };
+        var top = index.Where(x => string.IsNullOrEmpty(x.ParentBoardId)).ToList();
         if (top.Count == 0)
         {
             var def = new BoardData { Name = "專案白板" };
@@ -169,39 +201,8 @@ static class BoardStore
         return LoadBoard(target.Id, target.Name);
     }
 
-    public static HashSet<string> CollectAllReferencedAttachments()
-    {
-        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        // 掃描所有索引中的白板（包含所有深層子白板），避免誤刪子白板附件
-        foreach (var entry in LoadIndex())
-        {
-            var board = LoadBoard(entry.Id, entry.Name);
-            foreach (var node in board.Nodes)
-            {
-                if (!string.IsNullOrWhiteSpace(node.MediaPath))
-                    refs.Add(node.MediaPath);
-            }
-        }
-        foreach (var task in Hub.Tasks)
-        {
-            foreach (var a in task.Attachments)
-            {
-                if (!string.IsNullOrWhiteSpace(a))
-                    refs.Add(Path.GetFileName(a));
-            }
-        }
-        return refs;
-    }
-
-    static void BackupCorruptFile(string path)
-    {
-        try
-        {
-            var backup = $"{path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
-            File.Move(path, backup);
-        }
-        catch { }
-    }
+    // 搬不走就拋例外：原檔還在原地，不能當成空白板繼續用。
+    static void BackupCorruptFile(string path) => File.Move(path, $"{path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}");
 }
 
 static class AttachmentStore
@@ -243,27 +244,32 @@ static class AttachmentStore
         return (fileName, Path.GetFileName(sourcePath));
     }
 
-    // 清理未被任何白板或任務引用的附件
-    public static (int removedCount, long freedBytes) CleanupOrphans()
+    // 沒有任何白板或任務提到的附件。附件用 GUID 命名，直接在原始文字裡找，損壞後改名保留的檔案也算數。
+    // 任何一個檔案讀不到就拋例外，不能當成沒有引用。
+    public static List<FileInfo> FindOrphans()
     {
-        if (!Directory.Exists(Dir)) return (0, 0);
-        var refs = BoardStore.CollectAllReferencedAttachments();
-        var removed = 0;
-        long freed = 0;
-        foreach (var file in Directory.GetFiles(Dir))
+        if (!Directory.Exists(Dir)) return [];
+        var sources = Directory.GetFiles(Settings.Dir, "todo.json*").ToList();
+        if (Directory.Exists(BoardFiles.BoardsDir)) sources.AddRange(Directory.GetFiles(BoardFiles.BoardsDir));
+        var texts = sources.Select(AtomicFile.Read).Concat(Hub.Tasks.SelectMany(t => t.Attachments)).ToList();
+        return new DirectoryInfo(Dir).GetFiles()
+            .Where(f => !texts.Any(t => t.Contains(Path.GetFileNameWithoutExtension(f.Name), StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+    }
+
+    // 移到資源回收筒，回傳成功的數量。
+    public static int Recycle(List<FileInfo> files)
+    {
+        var moved = 0;
+        foreach (var file in files)
         {
-            var name = Path.GetFileName(file);
-            if (refs.Contains(name)) continue;
             try
             {
-                var info = new FileInfo(file);
-                var len = info.Length;
-                info.Delete();
-                removed++;
-                freed += len;
+                FileSystem.DeleteFile(file.FullName, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+                moved++;
             }
-            catch { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or OperationCanceledException) { }
         }
-        return (removed, freed);
+        return moved;
     }
 }

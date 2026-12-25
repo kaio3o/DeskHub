@@ -67,23 +67,41 @@ class Settings
     static readonly string FilePath = Path.Combine(Dir, "settings.json");
     public static readonly Settings Current = Load();
 
-    static Settings Load()
+    public static string? Warning { get; private set; }
+    bool unread; // 原檔還在但讀不到：這次執行只用預設值，不存檔，免得蓋掉原檔
+
+    static Settings Load() => Load(FilePath);
+
+    internal static Settings Load(string path)
     {
+        if (!File.Exists(path)) return new();
         try
         {
-            var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new();
-            return settings;
+            try { return JsonSerializer.Deserialize<Settings>(AtomicFile.Read(path)) ?? new(); }
+            catch (JsonException)
+            {
+                var backup = $"{path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
+                File.Move(path, backup);
+                Warning = "設定檔損壞，已改用預設值，原檔保留為：" + backup;
+                return new();
+            }
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Warning = "讀不到設定檔，這次先用預設值，修改不會儲存。請重新啟動 DeskHub：" + e.Message;
+            return new() { unread = true };
+        }
     }
 
-    public void Save()
+    public void Save() => Save(FilePath);
+
+    internal void Save(string path)
     {
+        if (unread) return;
         // Losing a preference is not worth crashing over.
         try
         {
-            Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this));
+            AtomicFile.Write(path, JsonSerializer.Serialize(this));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }

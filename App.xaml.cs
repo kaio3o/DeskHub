@@ -221,11 +221,66 @@ public partial class App : Application
         enc.Save(fs);
     }
 
+    // 讀不到或損壞的檔案不能被空白內容蓋掉，附件也不能因此被當成沒人用。
+    static bool DataSafetyTest()
+    {
+        if (!DataDir.Dir.StartsWith(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase)) return false; // 絕不碰真實資料
+        static FileStream Lock(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        Directory.CreateDirectory(AttachmentStore.Dir);
+        var (used, lost) = (Guid.NewGuid().ToString("N") + ".png", Guid.NewGuid().ToString("N") + ".png");
+        foreach (var name in new[] { used, lost }) File.WriteAllText(Path.Combine(AttachmentStore.Dir, name), "x");
+        BoardStore.SaveBoard(new BoardData { Id = "a", Name = "甲", Nodes = [new BoardNode { Kind = "image", MediaPath = used }] });
+        BoardStore.SaveBoard(new BoardData { Id = "b", Name = "乙" });
+        bool OnlyLost() => AttachmentStore.FindOrphans() is [var only] && only.Name == lost;
+        var ok = OnlyLost();
+
+        // 白板讀不到：替身不能存檔，附件清理要停下來
+        var path = BoardFiles.BoardPath("a");
+        var before = File.ReadAllText(path);
+        BoardData unread;
+        using (Lock(path))
+        {
+            unread = BoardStore.LoadBoard("a");
+            try { AttachmentStore.FindOrphans(); ok = false; }
+            catch (IOException) { }
+        }
+        BoardStore.SaveBoard(unread);
+        ok &= unread.Unread && File.ReadAllText(path) == before && !BoardStore.LoadBoard("a").Unread;
+
+        // 索引讀不到：不新建預設白板、不寫索引
+        before = File.ReadAllText(BoardFiles.IndexPath);
+        using (Lock(BoardFiles.IndexPath))
+            ok &= BoardStore.EnsureDefaultBoard().Unread && !BoardStore.EditIndex(index => index.Clear());
+        ok &= File.ReadAllText(BoardFiles.IndexPath) == before;
+
+        // 索引損壞：從白板檔重建
+        File.WriteAllText(BoardFiles.IndexPath, "{ broken");
+        ok &= BoardStore.LoadIndex().Select(x => x.Name).Order().SequenceEqual(new[] { "甲", "乙" }.Order());
+
+        // 白板損壞：原檔改名保留，它用到的附件仍算有人用
+        File.WriteAllText(path, $"broken {used}");
+        ok &= BoardStore.LoadBoard("a") is { Unread: false, Nodes.Count: 0 } && Directory.GetFiles(BoardFiles.BoardsDir, "a.json.bak-*").Length == 1 && OnlyLost();
+
+        // 設定檔
+        var settingsPath = Path.Combine(DataDir.Dir, "settings-test.json");
+        new Settings { Theme = "keep" }.Save(settingsPath);
+        Settings blocked;
+        using (Lock(settingsPath)) blocked = Settings.Load(settingsPath);
+        blocked.Save(settingsPath);
+        ok &= Settings.Load(settingsPath).Theme == "keep";
+        File.WriteAllText(settingsPath, "{ broken");
+        Settings.Load(settingsPath).Save(settingsPath);
+        return ok && Directory.GetFiles(DataDir.Dir, "settings-test.json.bak-*").Length == 1 && File.ReadAllText(settingsPath).StartsWith('{');
+    }
+
     static bool SelfTest()
     {
         var dir = Directory.CreateTempSubdirectory("deskhub");
+        Environment.SetEnvironmentVariable("DESKHUB_DATA_DIR", dir.CreateSubdirectory("data").FullName); // 要在第一次用到 DataDir 之前
         try
         {
+            var safeOk = DataSafetyTest();
+
             var path = Path.Combine(dir.FullName, "todo.json");
             var store = new JsonStore<List<TodoTask>>(path);
             var task = new TodoTask { Title = "中文", InBacklog = true, Steps = [new Step { Name = "子", Done = true }] };
@@ -370,7 +425,7 @@ public partial class App : Application
                 }
             }
 
-            return loaded && reopened && old && kept && oldNotesOk && cycleOk && alignOk && noteTaskOk && parsedOk && topoOk && gcal && quick && updateOk && themeOk;
+            return safeOk && loaded && reopened && old && kept && oldNotesOk && cycleOk && alignOk && noteTaskOk && parsedOk && topoOk && gcal && quick && updateOk && themeOk;
         }
         finally { dir.Delete(true); }
     }

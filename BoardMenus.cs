@@ -89,7 +89,7 @@ sealed partial class CanvasBoardView
             }
             SwitchToTopBoard(next);
         }
-        BoardStore.EditIndex(index => index.First(x => x.Id == entry.Id).Shelved = shelve);
+        if (!BoardStore.EditIndex(index => index.First(x => x.Id == entry.Id).Shelved = shelve)) { SetStatus(UnreadText); return; }
         RenderBoardTabs();
         SetStatus(shelve ? $"已收起「{entry.Name}」，從分頁列右邊的「已收起」可以再打開。" : $"「{entry.Name}」已放回分頁列。");
     }
@@ -97,13 +97,16 @@ sealed partial class CanvasBoardView
     void DuplicateBoard(BoardIndexEntry entry)
     {
         FlushSave();
-        var copy = BoardStore.Duplicate(entry.Id, $"{entry.Name} 副本");
-        SwitchToTopBoard(BoardStore.LoadTopLevelIndex().First(x => x.Id == copy.Id));
+        BoardData copy;
+        try { copy = BoardStore.Duplicate(entry.Id, $"{entry.Name} 副本"); }
+        catch (System.IO.IOException e) { SetStatus($"沒有建立副本：{e.Message}"); return; }
+        SwitchToTopBoard(new BoardIndexEntry { Id = copy.Id, Name = copy.Name });
         SetStatus("已建立副本，裡面的任務和原本的待辦不連動。");
     }
 
     void RemoveBoard(BoardIndexEntry entry)
     {
+        if (BoardStore.TryLoadIndex() == null) { SetStatus(UnreadText); return; }
         if (entry.Id == navStack[0].BoardId)
         {
             var next = TabBoards().FirstOrDefault(x => x.Id != entry.Id);
@@ -114,6 +117,7 @@ sealed partial class CanvasBoardView
                 next = BoardStore.LoadTopLevelIndex().First(x => x.Id == blank.Id);
             }
             SwitchToTopBoard(next); // 先離開再刪，才不會又被存回去
+            if (navStack[0].BoardId == entry.Id) return; // 下一塊讀不到，沒有離開成功
         }
         BoardStore.DeleteWithChildren(entry.Id);
         RenderBoardTabs();

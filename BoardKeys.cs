@@ -126,6 +126,7 @@ sealed partial class CanvasBoardView
     // shortcut: 只還原白板上的節點與連線，連動任務的標題、狀態和已刪除的任務不會跟著還原。
     void SaveBoard()
     {
+        if (board.Unread) { SetStatus(UnreadText); return; }
         var now = Capture();
         if (now != saved)
         {
@@ -139,8 +140,8 @@ sealed partial class CanvasBoardView
     void Travel(Stack<string> back, Stack<string> forth, string nothing)
     {
         if (back.Count == 0) { SetStatus(nothing); return; }
+        if (!ReplayTransfers(saved, back.Peek())) { SetStatus("另一塊白板暫時讀不到，還沒有復原或重做，請稍後再試。"); return; }
         forth.Push(saved);
-        ReplayTransfers(saved, back.Peek());
         saved = back.Pop();
         var state = JsonSerializer.Deserialize<Snapshot>(saved)!;
         board.Nodes = state.Nodes;
@@ -546,6 +547,7 @@ sealed partial class CanvasBoardView
             if (BoardStore.TaskBoards().TryGetValue(task.Id, out var found)) target = found.BoardId;
             else if ((target = ChooseBoardFor(task)) == null) return;
             ShowBoard(target);
+            if (board.Id != target) return; // 讀不到那塊白板，別把任務放錯地方
         }
         // 視窗可能才剛開，等排好版才知道畫面中央在哪
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => AddOrFocusTaskNode(task));
@@ -582,7 +584,8 @@ sealed partial class CanvasBoardView
         FlushSave();
         var path = BoardStore.PathTo(id);
         if (path.Count == 0) return;
-        board = BoardStore.LoadBoard(id, path[^1].Name);
+        if (LoadReadable(id, path[^1].Name) is not { } next) return;
+        board = next;
         navStack.Clear();
         navStack.AddRange(path);
         Settings.Current.LastBoardId = path[0].BoardId;
