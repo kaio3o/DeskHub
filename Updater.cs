@@ -91,12 +91,7 @@ static class Updater
         if (args is not [ApplyArg, var pid, var target]) return false;
         try
         {
-            try
-            {
-                using var old = Process.GetProcessById(int.Parse(pid));
-                if (!old.WaitForExit(30_000)) throw new IOException("舊版還沒結束。");
-            }
-            catch (ArgumentException) { } // 已經結束了
+            if (!WaitForExit(int.Parse(pid))) throw new IOException("舊版還沒結束。");
             ReplaceFiles(AppContext.BaseDirectory, Path.GetDirectoryName(target)!);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -105,6 +100,16 @@ static class Updater
         }
         using var _ = Process.Start(new ProcessStartInfo(target) { WorkingDirectory = Path.GetDirectoryName(target)! });
         return true;
+    }
+
+    internal static bool WaitForExit(int pid)
+    {
+        try
+        {
+            using var old = Process.GetProcessById(pid);
+            return old.WaitForExit(30_000);
+        }
+        catch (ArgumentException) { return true; } // 已經結束了
     }
 
     // 全部換成功才算數，中途失敗就把舊檔放回去。

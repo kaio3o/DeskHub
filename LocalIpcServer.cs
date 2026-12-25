@@ -13,6 +13,7 @@ namespace DeskHub;
 // 給 DeskHub.Mcp 連進來的 Named Pipe。在背景收發與驗證，讀寫資料一律回到 UI 執行緒。協議見 docs/MCP_SPEC.md。
 static class LocalIpcServer
 {
+    public static DateTime? LastCallAt { get; private set; } // 這次啟動後，AI 工具最近一次成功的呼叫
     static readonly TimeSpan UiTimeout = TimeSpan.FromSeconds(5);
 
     public static void Start() => _ = Task.Run(ListenAsync);
@@ -72,6 +73,7 @@ static class LocalIpcServer
             var args = request["args"] switch { null => [], JsonObject o => o, _ => throw HubTools.Invalid("args must be an object.") };
             ToolSchemas.Validate(name, args);
             var data = await OnUiAsync(name, args);
+            LastCallAt = DateTime.Now;
             return Wire.Line(new JsonObject { ["protocolVersion"] = Wire.Version, ["requestId"] = id?.DeepClone(), ["ok"] = true, ["data"] = data });
         }
         catch (Exception e)

@@ -25,12 +25,16 @@ static class Hub
     static readonly JsonStore<List<PendingGoogleDelete>> pendingDeletes = new(Path.Combine(Settings.Dir, "gcal_deletes.json"));
     static readonly JsonStore<List<NoteItem>> notes = new(Path.Combine(Settings.Dir, "notes.json"));
 
+    static readonly JsonStore<List<TrashItem>> trash = new(Path.Combine(Settings.Dir, "trash.json"));
+
     public static List<TodoTask> Tasks => todos.Value;
     public static List<GoogleEvent> GoogleEvents => gcalEvents.Value;
     public static List<PendingGoogleDelete> PendingGoogleDeletes => pendingDeletes.Value;
     public static List<NoteItem> Notes => notes.Value;
+    public static IEnumerable<NoteItem> LiveNotes => Notes.Where(n => !n.Archived);
+    public static List<TrashItem> Trash => trash.Value;
     public static TodoTask? Dragged { get; set; }
-    public static string Status { get; private set; } = todos.Warning ?? notes.Warning ?? Settings.Warning ?? "";
+    public static string Status { get; private set; } = todos.Warning ?? notes.Warning ?? trash.Warning ?? Settings.Warning ?? "";
     public static event Action? Changed;
     public static event Action<ChangeSource>? ChangedWithSource;
 
@@ -62,6 +66,22 @@ static class Hub
             .OrderBy(e => !e.IsAllDay).ThenBy(e => e.Start.TimeOfDay);
     }
 
+    // 從外面拖進來或貼上的內容變成隨手記；呼叫端接著 Commit。網址之後會補上網頁標題。
+    public static void AddNotes(List<NoteItem> items)
+    {
+        foreach (var note in items)
+        {
+            Notes.Add(note);
+            var host = note.Title;
+            Intake.NameLink(note.Content, title =>
+            {
+                if (note.Title != host || !Notes.Contains(note)) return;
+                note.Title = title;
+                Commit(ChangeSource.Notes, triggerSync: false);
+            });
+        }
+    }
+
     // Redraw after a preference change; nothing to write.
     public static void Refresh(ChangeSource source = ChangeSource.Settings) => DispatchChanged(source);
 
@@ -83,6 +103,9 @@ static class Hub
         pendingDeletes.Value.Add(new PendingGoogleDelete(calId, task.GoogleEventId));
         Save();
     }
+
+    // 和其他檔案分開存：刪除前要先確定這裡寫進去了。
+    public static void SaveTrash() => trash.Save();
 
     public static void Save()
     {

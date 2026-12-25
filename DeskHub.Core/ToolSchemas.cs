@@ -123,6 +123,7 @@ static class ToolSchemas
             ["query"] = Title("搜尋標題與內容，不分大小寫。"),
             ["pinned"] = Bool(),
             ["colorTag"] = OneOf(NoteColors, ColorRule),
+            ["includeArchived"] = Bool("包含封存的隨手記，預設 false。"),
             ["limit"] = Limit(),
         })),
         ("create_note", "新增一則隨手記。" + ColorRule, Obj(new()
@@ -169,6 +170,7 @@ static class ToolSchemas
             ["inBacklog"] = Bool("只傳 true 會把任務移回待辦池並回到 0。"),
             ["dueDate"] = NullableDate(),
             ["colorTag"] = OneOf(BoardColors, ColorRule),
+            ["repeat"] = OneOf(Repeats.Keys, "重複頻率，review 是遺忘曲線，空字串取消重複。重複任務設成 column 2 時會記為完成，並回到 0、把截止日推到下一次。"),
             ["steps"] = List(Obj(new() { ["name"] = Title(), ["done"] = Bool() }, "name", "done"), 100),
             ["expectedRevision"] = Revision(),
         })),

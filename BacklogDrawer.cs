@@ -83,8 +83,7 @@ sealed partial class CanvasBoardView
             SetStatus(ok ? $"已新增行程「{entry.Title}」。" : message);
             return;
         }
-        var task = new TodoTask { Title = entry.Title, DueDate = entry.Due, InBacklog = entry.Backlog };
-        task.SetColumn(entry.Column);
+        var task = entry.ToTask();
         Hub.Tasks.Add(task);
         backlogInput.Clear();
         Hub.Commit(ChangeSource.Tasks);

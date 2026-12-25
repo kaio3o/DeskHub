@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -372,14 +371,24 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
             Foreground = Ui.Res("Subtle"),
             VerticalAlignment = VerticalAlignment.Center,
         });
-        row.Children.Add(new TextBlock
+        if (ev.MeetingUrl.Length > 0)
+        {
+            var join = Ui.Btn("加入會議", null, () => EventActions.OpenUrl(ev.MeetingUrl), "WsPill", ev.MeetingUrl);
+            join.Margin = new Thickness(10, -4, -4, -4);
+            DockPanel.SetDock(join, Dock.Right);
+            row.Children.Add(join);
+        }
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(text);
+        text.Children.Add(new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(ev.Title) ? "（無標題行程）" : ev.Title,
             FontSize = 14,
             FontWeight = FontWeights.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
         });
+        if (EventActions.Place(ev) is { Length: > 0 } place)
+            text.Children.Add(new TextBlock { Text = place, FontSize = 12, Foreground = Ui.Res("Subtle"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) });
         var card = new Border
         {
             MinHeight = 42,
@@ -388,6 +397,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
             Padding = new Thickness(12, 9, 12, 9),
             Margin = new Thickness(0, 0, 0, 8),
             Child = row,
+            ContextMenu = EventActions.Menu(ev, Ui.Menu()),
         };
         if (!string.IsNullOrWhiteSpace(ev.HtmlLink))
         {
@@ -395,7 +405,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
             card.ToolTip = "在瀏覽器開啟行程";
             card.MouseLeftButtonUp += (_, _) =>
             {
-                try { Process.Start(new ProcessStartInfo(ev.HtmlLink) { UseShellExecute = true }); } catch { }
+                EventActions.OpenUrl(ev.HtmlLink);
             };
         }
         return card;
@@ -421,6 +431,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
         var check = new CheckBox
         {
             IsChecked = isDone,
+            IsEnabled = !task.RepeatedToday, // 今天做過了，這張是下一次的
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 10, 0),
         };

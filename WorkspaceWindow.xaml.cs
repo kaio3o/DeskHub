@@ -67,6 +67,8 @@ public partial class WorkspaceWindow : Window
         if (instance.IsVisible && instance.activeTab == WorkspaceTab.Board) view.EnsureSynced();
     }
 
+    internal static void BoardListChanged() => instance?.boardView?.RenderBoardTabs();
+
     public static void ApplyThemeIfOpen()
     {
         if (instance == null) return;

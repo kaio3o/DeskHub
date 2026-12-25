@@ -94,6 +94,26 @@
       </Border>
     </StackPanel>
 
+    <!-- AI 工具連線 -->
+    <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+            BorderThickness="1" CornerRadius="{DynamicResource CardCornerRadius}" Padding="14,12" Margin="0,10,0,0">
+      <StackPanel>
+        <TextBlock Text="讓 AI 工具操作 DeskHub（MCP）" FontWeight="SemiBold" FontSize="13.5"/>
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+          <Ellipse x:Name="McpDot" Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center"/>
+          <TextBlock x:Name="McpStatus" Foreground="{DynamicResource Subtle}" FontSize="12" VerticalAlignment="Center"/>
+        </StackPanel>
+        <WrapPanel x:Name="McpButtons" Margin="0,8,0,0">
+          <Button Content="複製 Claude Code 指令" Tag="claude" Click="CopyMcpClick" MinHeight="28" Padding="10,2" Margin="0,0,6,6"/>
+          <Button Content="複製 Codex 指令" Tag="codex" Click="CopyMcpClick" MinHeight="28" Padding="10,2" Margin="0,0,6,6"/>
+          <Button Content="複製 JSON 設定" Tag="json" Click="CopyMcpClick" MinHeight="28" Padding="10,2" Margin="0,0,0,6"
+                  ToolTip="給 Claude Desktop、Cursor、Antigravity 的 MCP 設定檔"/>
+        </WrapPanel>
+        <TextBlock x:Name="McpHint" Foreground="{DynamicResource Subtle}" FontSize="12" TextWrapping="Wrap"
+                   Text="指令貼到終端機執行；JSON 貼進 Claude Desktop、Cursor 或 Antigravity 的 MCP 設定檔。"/>
+      </StackPanel>
+    </Border>
+
     <!-- 系統與資料 -->
     <StackPanel Margin="0,10,0,0">
       <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
@@ -110,6 +130,15 @@
           <DockPanel Margin="0,12,0,0" LastChildFill="False">
             <TextBlock Text="資料存於本機 JSON 檔案" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>
             <Button DockPanel.Dock="Right" Content="開啟資料夾" Click="OpenFolderClick" MinHeight="28" Padding="10,2"/>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0" LastChildFill="False">
+            <TextBlock Text="每天自動備份，保留 7 份（不含附件）" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>
+            <Button x:Name="ExportBtn" DockPanel.Dock="Right" Content="匯出完整備份…" Click="ExportBackupClick" MinHeight="28" Padding="10,2" Margin="6,0,0,0"/>
+            <Button x:Name="RestoreBtn" DockPanel.Dock="Right" Content="還原…" Click="RestoreBackupClick" MinHeight="28" Padding="10,2"/>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0" LastChildFill="False">
+            <TextBlock Text="刪除的任務、隨手記和白板會保留 30 天" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>
+            <Button DockPanel.Dock="Right" Content="回收桶" Click="TrashClick" MinHeight="28" Padding="10,2"/>
           </DockPanel>
           <DockPanel Margin="0,8,0,0" LastChildFill="False">
             <TextBlock x:Name="VersionText" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>

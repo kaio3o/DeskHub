@@ -51,6 +51,9 @@ public partial class SettingsWindow : Window
         if (GoogleCalendarService.IsConnected)
             _ = LoadGoogleCalendarsAsync();
 
+        RefreshMcp();
+        Activated += (_, _) => RefreshMcp();
+
         // 系統
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey))
             StartupBox.IsChecked = run?.GetValue("DeskHub") != null;
@@ -272,6 +275,49 @@ public partial class SettingsWindow : Window
         Process.Start(new ProcessStartInfo("explorer.exe", Settings.Dir) { UseShellExecute = true });
     }
 
+    void TrashClick(object sender, RoutedEventArgs e) => Trash.Open(this);
+
+    async void ExportBackupClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new SaveFileDialog { Title = "匯出完整備份", Filter = "DeskHub 備份 (*.zip)|*.zip", FileName = $"DeskHub-備份-{DateTime.Now:yyyyMMdd-HHmm}.zip" };
+        if (dlg.ShowDialog(this) != true) return;
+        Message.Text = "";
+        ExportBtn.IsEnabled = RestoreBtn.IsEnabled = false;
+        ExportBtn.Content = "匯出中…";
+        try
+        {
+            Hub.Save();
+            if (Hub.Status.Length > 0) throw new IOException(Hub.Status);
+            var (texts, attachments) = (Backup.ReadTexts(DataDir.Dir), Backup.AttachmentFiles(DataDir.Dir));
+            await Task.Run(() => Backup.Pack(dlg.FileName, texts, attachments));
+            if (IsVisible) Dialogs.Show(this, "備份完成", Dialogs.Text($"已存到 {dlg.FileName}\n\n不含 Google 登入資料和用戶端密鑰。"), "知道了", cancel: false);
+        }
+        catch (Exception ex) when (Backup.IsExpected(ex)) { Message.Text = "匯出失敗：" + ex.Message; }
+        finally
+        {
+            ExportBtn.IsEnabled = RestoreBtn.IsEnabled = true;
+            ExportBtn.Content = "匯出完整備份…";
+        }
+    }
+
+    async void RestoreBackupClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog { Title = "選擇要還原的備份", Filter = "DeskHub 備份 (*.zip)|*.zip" };
+        if (Directory.Exists(Backup.Dir)) dlg.InitialDirectory = Backup.Dir;
+        if (dlg.ShowDialog(this) != true) return;
+        if (!Dialogs.Confirm(this, "還原這份備份？", "目前的任務、隨手記、白板和設定會換成備份裡的內容，然後重新啟動 DeskHub。目前的資料會先另存成「還原前」備份。", "還原並重新啟動")) return;
+        Message.Text = "";
+        ExportBtn.IsEnabled = RestoreBtn.IsEnabled = false;
+        try
+        {
+            var skipped = await Task.Run(() => Backup.Stage(dlg.FileName, DataDir.Dir));
+            if (skipped.Count > 0) Dialogs.Show(this, "有主題檔沒有還原", Dialogs.Text($"備份裡的這些主題檔已損壞，會略過，其他內容照常還原：{string.Join("、", skipped)}"), "繼續", cancel: false);
+            App.Restart();
+        }
+        catch (Exception ex) when (Backup.IsExpected(ex) || ex is System.ComponentModel.Win32Exception) { Message.Text = "還原失敗：" + ex.Message; }
+        finally { ExportBtn.IsEnabled = RestoreBtn.IsEnabled = true; }
+    }
+
     // 下載途中關掉設定視窗，更新仍會繼續
     internal static bool Updating { get; private set; }
 
@@ -310,6 +356,41 @@ public partial class SettingsWindow : Window
 
     void QuitClick(object sender, RoutedEventArgs e) => App.Quit();
 
+    #region AI 工具連線
+
+    static readonly string McpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "DeskHub.Mcp.exe");
+
+    void RefreshMcp()
+    {
+        var found = File.Exists(McpPath);
+        var last = LocalIpcServer.LastCallAt;
+        McpDot.SetResourceReference(Shape.FillProperty, !found ? "Error" : last != null ? "Green" : "Yellow");
+        McpStatus.Text = !found ? "找不到 DeskHub.Mcp.exe，請把它和 DeskHub.exe 放在同一個資料夾"
+            : last is DateTime at ? $"已連線，最近一次使用 {at:M/d HH:mm}" : "已就緒，這次啟動後還沒有 AI 工具連進來";
+        McpButtons.IsEnabled = found;
+    }
+
+    internal static string McpSnippet(string kind, string path) => kind switch
+    {
+        "claude" => $"claude mcp add --scope user deskhub -- \"{path}\"",
+        "codex" => $"codex mcp add deskhub -- \"{path}\"",
+        _ => new System.Text.Json.Nodes.JsonObject { ["mcpServers"] = new System.Text.Json.Nodes.JsonObject { ["deskhub"] = new System.Text.Json.Nodes.JsonObject { ["command"] = path } } }
+            .ToJsonString(new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }), // 中文路徑不變成 \uXXXX
+    };
+
+    void CopyMcpClick(object sender, RoutedEventArgs e)
+    {
+        var button = (Button)sender;
+        try
+        {
+            Clipboard.SetText(McpSnippet((string)button.Tag, McpPath));
+            McpHint.Text = (string)button.Tag == "json" ? "已複製。貼進設定檔後，重新啟動那個 AI 工具。" : "已複製。貼到終端機執行後，重新開啟那個 AI 工具。";
+        }
+        catch (System.Runtime.InteropServices.ExternalException) { McpHint.Text = "剪貼簿正被其他程式使用，請再按一次。"; }
+    }
+
+    #endregion
+
     #region Google 日曆設定
 
     void OnGoogleStateChanged() => Dispatcher.BeginInvoke(RefreshGoogleUi);
@@ -321,6 +402,7 @@ public partial class SettingsWindow : Window
         GoogleConnectBtn.Content = connected ? "中斷連結" : "連結帳號";
         GoogleConnectBtn.IsEnabled = !syncing;
         GoogleSyncNowBtn.IsEnabled = connected && !syncing;
+        GoogleSyncNowBtn.Content = GoogleCalendarService.NeedsReconnect ? "重新連結" : "立即同步";
         GoogleCalendarBox.IsEnabled = connected && !syncing;
 
         if (!connected)
@@ -472,7 +554,12 @@ public partial class SettingsWindow : Window
             RefreshGoogleUi();
             return;
         }
-        GoogleConnectBtn.IsEnabled = false;
+        await ConnectGoogleAsync();
+    }
+
+    async Task ConnectGoogleAsync()
+    {
+        GoogleConnectBtn.IsEnabled = GoogleSyncNowBtn.IsEnabled = false;
         GoogleStatusText.Text = "已開啟瀏覽器，請完成 Google 授權...";
         var (ok, msg) = await GoogleCalendarService.ConnectAsync();
         if (!ok) Message.Text = msg;
@@ -487,6 +574,7 @@ public partial class SettingsWindow : Window
     async void GoogleSyncNowClick(object sender, RoutedEventArgs e)
     {
         Message.Text = "";
+        if (GoogleCalendarService.NeedsReconnect) { await ConnectGoogleAsync(); return; }
         var ok = await GoogleCalendarService.SyncAllAsync();
         if (!ok && !string.IsNullOrEmpty(GoogleCalendarService.LastError))
             Message.Text = GoogleCalendarService.LastError;

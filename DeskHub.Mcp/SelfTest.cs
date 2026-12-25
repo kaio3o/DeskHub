@@ -98,6 +98,13 @@ static class SelfTest
         Check(task is { IsDone: true, CompletedAt: not null }, "新增完成的任務會記完成時間");
         Run(data, "upsert_task", $$"""{"id":"{{id}}","column":1,"dueDate":null}""");
         Check(task is { Column: 1, CompletedAt: null, DueDate: null, Title: "買票" }, "重開任務清掉完成時間，null 清掉截止日");
+        Run(data, "upsert_task", $$"""{"id":"{{id}}","repeat":"daily"}""");
+        Run(data, "upsert_task", $$"""{"id":"{{id}}","column":2}""");
+        Check(task is { Column: 0, Repeat: "daily", RepeatCount: 1 } && task.DueDate == DateTime.Today.AddDays(1), "完成重複任務會排到下一次");
+        Run(data, "upsert_task", $$"""{"id":"{{id}}","repeat":"","column":1,"dueDate":null}""");
+        note.Archived = true;
+        Check((int)Run(data, "list_notes", "{}")["count"]! == data.Notes.Count - 1 && (int)Run(data, "list_notes", """{"includeArchived":true}""")["count"]! == data.Notes.Count, "封存的隨手記預設不列出");
+        note.Archived = false;
         Throws("INVALID_ARGS", "不存在的日期", () => Run(data, "upsert_task", """{"title":"x","dueDate":"2026-02-30"}"""));
         Throws("INVALID_ARGS", "新增任務要有標題", () => Run(data, "upsert_task", """{"note":"x"}"""));
         var count = data.Notes.Count;

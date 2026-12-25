@@ -163,8 +163,8 @@ DeskHub/
 ### 7.1 隨手記（Notes）
 
 #### `list_notes`
-- 參數：`query?: string`、`pinned?: boolean`、`colorTag?: NoteColorTag`、`limit?: integer (1..200, default 100)`
-- 回傳：`{ mode, count, notes: [{ id, title, content, pinned, colorTag, createdAt, hasBoardPosition, revision }] }`
+- 參數：`query?: string`、`pinned?: boolean`、`colorTag?: NoteColorTag`、`includeArchived?: boolean (default false)`、`limit?: integer (1..200, default 100)`
+- 回傳：`{ mode, count, notes: [{ id, title, content, pinned, archived, colorTag, createdAt, hasBoardPosition, revision }] }`
 - 說明：隱藏 `X`/`Y`/`Rotation`/`ZIndex` 等畫布雜訊。
 
 #### `create_note`
@@ -187,11 +187,11 @@ DeskHub/
 
 #### `list_tasks`
 - 參數：`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`colorTag?: BoardColorTag`、`dueFrom?: string`、`dueTo?: string`、`query?: string`、`limit?: integer (1..200, default 100)`
-- 回傳：`{ mode, count, tasks: [{ id, title, column, inBacklog, dueDate, completedAt, note, steps: [{ name, done }], colorTag, revision }] }`
+- 回傳：`{ mode, count, tasks: [{ id, title, column, inBacklog, dueDate, completedAt, note, steps: [{ name, done }], colorTag, repeat, revision }] }`
 
 #### `upsert_task`
-- 參數：`id?: string`（有傳則更新，無傳則新增）、`title?: string`、`note?: string`、`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`dueDate?: string | null`、`colorTag?: BoardColorTag`、`steps?: [{ name: string, done: boolean }]`、`expectedRevision?: string`
-- 規則：新增時 `title` 必填；`column` 變更時自動維護 `CompletedAt`（與 `TodoTask.SetColumn` 一致）。
+- 參數：`id?: string`（有傳則更新，無傳則新增）、`title?: string`、`note?: string`、`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`dueDate?: string | null`、`colorTag?: BoardColorTag`、`steps?: [{ name: string, done: boolean }]`、`repeat?: "" | "daily" | "weekly" | "monthly" | "review"`、`expectedRevision?: string`
+- 規則：新增時 `title` 必填；`column` 變更時自動維護 `CompletedAt`（與 `TodoTask.SetColumn` 一致）。重複任務設成 `column: 2` 時記為完成一次，並回到 0、把 `dueDate` 推到下一次；同一天再設一次不會多跳。
 - 回傳：`{ mode, created: boolean, task: { ...精簡欄位, revision } }`
 
 ---

@@ -2,6 +2,34 @@ using System.Text.Json.Serialization;
 
 namespace DeskHub;
 
+// 重複任務的規則：完成時不留在「已完成」，而是把截止日推到下一次。
+static class Repeats
+{
+    public const string Review = "review";
+    static readonly int[] ReviewDays = [1, 2, 4, 7, 15, 30]; // 遺忘曲線：每次複習後隔幾天再複習
+    public static readonly string[] Keys = ["", "daily", "weekly", "monthly", Review];
+
+    public static string Name(string key) => key switch { "daily" => "每日", "weekly" => "每週", "monthly" => "每月", Review => "遺忘曲線", _ => "不重複" };
+
+    // done 是包含這次在內完成過幾次；null 代表已經全部複習完。day 是每月固定的日子，月底不足時才提前。
+    public static DateTime? Next(string key, DateTime due, DateTime today, int done, int day)
+    {
+        if (key == Review) return done <= ReviewDays.Length ? today.AddDays(ReviewDays[done - 1]) : null;
+        var next = due;
+        do
+        {
+            if (key == "monthly")
+            {
+                next = next.AddDays(1 - next.Day).AddMonths(1);
+                next = next.AddDays(Math.Min(day, DateTime.DaysInMonth(next.Year, next.Month)) - 1);
+            }
+            else next = next.AddDays(key == "weekly" ? 7 : 1);
+        }
+        while (next <= today);
+        return next;
+    }
+}
+
 class Step
 {
     public string Name { get; set; } = "";
@@ -23,7 +51,20 @@ class TodoTask
     public DateTime? GoogleSyncedAt { get; set; }
     public string ColorTag { get; set; } = "";
     public List<string> Attachments { get; set; } = [];
+    public DateTime? GoogleSyncedDue { get; set; } // 上次同步時兩邊一致的截止日，用來分辨是哪一邊改了
+    public string Repeat { get; set; } = "";       // Repeats.Keys
+    public int RepeatCount { get; set; }           // 完成過幾次
+    public int RepeatDay { get; set; }             // 每月固定的日子
+    public DateTime? RepeatedAt { get; set; }      // 上次完成的時間
+    public DateTime? RepeatedDue { get; set; }     // 上次完成前的截止日，按錯時用來還原
 
+    [JsonIgnore]
+    public bool Repeating => Repeat.Length > 0;
+    [JsonIgnore]
+    public bool RepeatedToday => Repeating && RepeatedAt?.Date == DateTime.Today;
+    // 今天要出現在桌面層「每日必做」的：到期還沒做，或今天做過的
+    [JsonIgnore]
+    public bool IsRoutineToday => Repeating && !InBacklog && (RepeatedToday || (!IsDone && (DueDate == null || DueDate.Value.Date <= DateTime.Today)));
     [JsonIgnore]
     public bool IsDone => Column == 2;
     [JsonIgnore]
@@ -32,8 +73,41 @@ class TodoTask
     public void SetColumn(int column)
     {
         if (column == Column) return;
+        if (column == 2 && Repeating)
+        {
+            if (RepeatedToday) return; // 連點兩次不會多跳一期
+            var due = (DueDate ?? DateTime.Today).Date;
+            if (RepeatDay == 0 || due.Day != Math.Min(RepeatDay, DateTime.DaysInMonth(due.Year, due.Month))) RepeatDay = due.Day;
+            var next = Repeats.Next(Repeat, due, DateTime.Today, RepeatCount + 1, RepeatDay);
+            (RepeatedDue, RepeatedAt, RepeatCount) = (DueDate, DateTime.Now, RepeatCount + 1);
+            if (next != null)
+            {
+                DueDate = next;
+                Column = 0;
+                foreach (var step in Steps) step.Done = false;
+                return;
+            }
+        }
         Column = column;
         CompletedAt = column == 2 ? DateTime.Now : null;
+    }
+
+    public void SetRepeat(string key)
+    {
+        if (key == Repeat) return;
+        (Repeat, RepeatCount, RepeatDay, RepeatedAt, RepeatedDue) = (key, 0, 0, null, null);
+        if (key.Length == 0) return;
+        DueDate ??= DateTime.Today;
+        InBacklog = false;
+        if (Column == 2) (Column, CompletedAt) = (0, null);
+    }
+
+    // 今天按錯了完成：回到完成前的狀態。
+    public void UndoRepeat()
+    {
+        if (!RepeatedToday) return;
+        (DueDate, RepeatedAt, RepeatedDue, RepeatCount) = (RepeatedDue, null, null, RepeatCount - 1);
+        (Column, CompletedAt) = (0, null);
     }
 }
 
@@ -43,6 +117,7 @@ class NoteItem
     public string Title { get; set; } = ""; // 選填的短標題；空白時便利貼顯示建立時間
     public string Content { get; set; } = "";
     public bool Pinned { get; set; }
+    public bool Archived { get; set; } // 封存：不出現在牆上和桌面層，但還找得到
     public string ColorTag { get; set; } = "";
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 

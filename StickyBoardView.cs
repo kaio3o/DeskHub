@@ -27,6 +27,7 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
     readonly Canvas wall = new() { Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     readonly Grid boardHost = new();
     readonly ScrollViewer scroll;
+    readonly Button archiveBtn;
     readonly TextBlock countText = new() { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
     bool dirty = true;
     bool committing; // 自己改的不必整面重畫，否則正在編輯的紙條會被換掉
@@ -46,11 +47,35 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         arrangeBtn.Margin = new Thickness(0, 0, 8, 0);
         DockPanel.SetDock(arrangeBtn, Dock.Right);
         topBar.Children.Add(arrangeBtn);
+        archiveBtn = Ui.Btn("封存的", "\uE7B8", () => NoteArchive.Open(Window.GetWindow(this)), "WsPill", "搜尋或放回封存的隨手記");
+        archiveBtn.Margin = new Thickness(0, 0, 8, 0);
+        DockPanel.SetDock(archiveBtn, Dock.Right);
+        topBar.Children.Add(archiveBtn);
         DockPanel.SetDock(topBar, Dock.Top);
         root.Children.Add(topBar);
 
         boardHost.Background = CreateDotGridBrush();
-        boardHost.MouseLeftButtonDown += (_, _) => Keyboard.ClearFocus(); // 點牆面結束編輯
+        boardHost.Focusable = true;
+        boardHost.FocusVisualStyle = null;
+        boardHost.MouseLeftButtonDown += (_, _) => boardHost.Focus(); // 點牆面結束編輯，也才能在牆上貼上
+        boardHost.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control || !boardHost.IsKeyboardFocused) return;
+            e.Handled = true;
+            try { if (Clipboard.GetDataObject() is IDataObject data) AddIncoming(data, new Point(scroll!.HorizontalOffset + 60, scroll.VerticalOffset + 50)); }
+            catch (System.Runtime.InteropServices.ExternalException) { } // 剪貼簿正被其他程式使用
+        };
+        boardHost.AllowDrop = true;
+        boardHost.DragOver += (_, e) =>
+        {
+            e.Effects = Intake.Accepts(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        };
+        boardHost.Drop += (_, e) =>
+        {
+            e.Handled = true;
+            AddIncoming(e.Data, e.GetPosition(wall));
+        };
         scroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -93,7 +118,22 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         ShowCount();
     }
 
-    void ShowCount() => countText.Text = Hub.Notes.Count == 0 ? "還沒有便利貼，按右邊新增第一張。" : $"{Hub.Notes.Count} 張便利貼";
+    void ShowCount() => countText.Text = Hub.LiveNotes.Any() ? $"{Hub.LiveNotes.Count()} 張便利貼" : "還沒有便利貼，按右邊新增第一張，或把檔案、網址、文字拖進來。";
+
+    void AddIncoming(IDataObject data, Point at)
+    {
+        var notes = Intake.Read(data);
+        for (var i = 0; i < notes.Count; i++)
+        {
+            var n = notes[i];
+            (n.X, n.Y, n.Width, n.Height) = (Math.Max(10, at.X + i * 34), Math.Max(10, at.Y + i * 28), 250, 200);
+            (n.ColorTag, n.ZIndex) = (Papers[(Hub.Notes.Count + i) % Papers.Length].Key, ++topZIndex);
+        }
+        if (notes.Count == 0) return;
+        Hub.AddNotes(notes);
+        Commit();
+        Render();
+    }
 
     static double WidthOf(NoteItem n) => Math.Clamp(n.Width, MinW, MaxW);
     static double HeightOf(NoteItem n) => Math.Clamp(n.Height, MinH, MaxH);
@@ -125,9 +165,10 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
     {
         var limit = Math.Max(scroll.ActualWidth, 840) - 32;
         double x = 32, y = 30, rowHeight = 0;
-        for (var i = 0; i < Hub.Notes.Count; i++)
+        var notes = Hub.LiveNotes.ToList();
+        for (var i = 0; i < notes.Count; i++)
         {
-            var n = Hub.Notes[i];
+            var n = notes[i];
             if (x > 32 && x + WidthOf(n) > limit) { x = 32; y += rowHeight + 28; rowHeight = 0; }
             (n.X, n.Y, n.Rotation, n.ZIndex) = (x, y, 0, i + 1);
             x += WidthOf(n) + 28;
@@ -144,9 +185,10 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         ShowCount();
 
         var assigned = false;
-        for (var i = 0; i < Hub.Notes.Count; i++)
+        var notes = Hub.LiveNotes.ToList();
+        for (var i = 0; i < notes.Count; i++)
         {
-            var n = Hub.Notes[i];
+            var n = notes[i];
             if (!n.HasBoardPosition)
             {
                 n.X = 32 + (i % 4) * 266;
@@ -277,8 +319,14 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         void Delete()
         {
             if (Settings.Current.ConfirmDelete && note.Content.Trim().Length + note.Title.Trim().Length > 0
-                && !Dialogs.Confirm(Window.GetWindow(this), "刪除便利貼", "這張便利貼會被刪除，無法復原。")) return;
-            Hub.Notes.Remove(note);
+                && !Dialogs.Confirm(Window.GetWindow(this), "刪除便利貼", "這張便利貼" + Trash.Hint)) return;
+            if (!Trash.PutNote(note)) return;
+            Commit();
+            Leave();
+        }
+        void Archive()
+        {
+            note.Archived = true;
             Commit();
             Leave();
         }
@@ -391,10 +439,12 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         };
 
         var menu = Ui.Menu();
+        Intake.AddOpenItem(menu, new MenuItem { Foreground = Ui.Res("Text"), Icon = Ui.Glyph("\uE8A7") }, () => note.Content);
         menu.Item("轉成任務", "\uE72A", ToTask);
         menu.Item("置頂或取消置頂", "\uE718", TogglePin);
         menu.Item("擺正角度", "\uE7AD", () => { note.Rotation = 0; Motion.To(tilt, RotateTransform.AngleProperty, 0, 160); Hub.Save(); });
         menu.Items.Add(new Separator());
+        menu.Item("封存", "\uE7B8", Archive);
         menu.Item("刪除", "\uE74D", Delete, danger: true);
         card.ContextMenu = title.ContextMenu = editor.ContextMenu = menu;
         return card;
