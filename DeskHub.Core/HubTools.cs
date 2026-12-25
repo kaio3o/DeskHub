@@ -50,6 +50,13 @@ static class HubTools
             ? date : throw Invalid($"{key} must be a valid date in YYYY-MM-DD format.");
     }
 
+    static TimeSpan? Time(JsonObject args, string key)
+    {
+        if ((string?)args[key] is not { } text) return null;
+        return TimeSpan.TryParseExact(text, @"hh\:mm", CultureInfo.InvariantCulture, out var time)
+            ? time : throw Invalid($"{key} must be a valid time in HH:mm format.");
+    }
+
     static string? Iso(DateTime? time) => time?.ToString("O", CultureInfo.InvariantCulture);
     static bool Has(string text, string? query) => query == null || text.Contains(query, StringComparison.OrdinalIgnoreCase);
 
@@ -152,6 +159,7 @@ static class HubTools
             ["column"] = task.Column,
             ["inBacklog"] = task.InBacklog,
             ["dueDate"] = task.DueDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["dueTime"] = task.DueTime == null ? null : task.DueClock,
             ["completedAt"] = Iso(task.CompletedAt),
             ["note"] = task.Note,
             ["steps"] = new JsonArray([.. task.Steps.Select(s => new JsonObject { ["name"] = s.Name, ["done"] = s.Done })]),
@@ -176,9 +184,10 @@ static class HubTools
         var id = (string?)args["id"];
         var title = (string?)args["title"];
         if (title != null ? string.IsNullOrWhiteSpace(title) : id == null) throw Invalid("title is required and cannot be blank.");
-        var due = Date(args, "dueDate");
+        var (due, time) = (Date(args, "dueDate"), Time(args, "dueTime"));
         var task = id == null ? new TodoTask() : data.Tasks.FirstOrDefault(t => t.Id == id) ?? throw NotFound($"Task not found: {id}");
         if (id != null) CheckRevision(args, (string)TaskView(task)["revision"]!);
+        if (time != null && (args.ContainsKey("dueDate") ? due : task.DueDate) == null && string.IsNullOrEmpty((string?)args["repeat"])) throw Invalid("dueTime needs a dueDate.");
 
         task.Title = title ?? task.Title;
         task.Note = (string?)args["note"] ?? task.Note;
@@ -186,6 +195,7 @@ static class HubTools
         if (args.ContainsKey("dueDate")) task.DueDate = due;
         if (args["steps"] is JsonArray steps) task.Steps = [.. steps.Select(s => new Step { Name = (string)s!["name"]!, Done = (bool)s["done"]! })];
         if ((string?)args["repeat"] is { } repeat) task.SetRepeat(repeat);
+        if (args.ContainsKey("dueTime")) task.DueTime = time;
         // 和看板的移動一致：進欄位就離開待辦池，回待辦池就回到待處理
         var (column, backlog) = ((int?)args["column"], (bool?)args["inBacklog"]);
         if (column != null || backlog != null)

@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace DeskHub;
 
 // What the bottom input line means: a task (title, due date, where it goes) or, with @time, a calendar event.
-record QuickEntry(string Title, DateTime? Due, bool Backlog, int Column, DateTime? EventStart, DateTime? EventEnd, bool Note = false, string Repeat = "")
+record QuickEntry(string Title, DateTime? Due, bool Backlog, int Column, DateTime? EventStart, DateTime? EventEnd, bool Note = false, string Repeat = "", TimeSpan? DueTime = null)
 {
     public bool IsEvent => EventStart.HasValue;
 
@@ -12,6 +12,8 @@ record QuickEntry(string Title, DateTime? Due, bool Backlog, int Column, DateTim
         var task = new TodoTask { Title = Title, DueDate = Due, InBacklog = Backlog };
         task.SetColumn(Column);
         task.SetRepeat(Repeat);
+        if (task.DueDate != null) task.DueTime = DueTime;
+        if (task.DueAt <= DateTime.Now) task.MarkReminded(); // 建立時就過了的時間不用再提醒
         return task;
     }
 
@@ -35,7 +37,21 @@ record QuickEntry(string Title, DateTime? Due, bool Backlog, int Column, DateTim
         return true;
     }
 
-    // !日期 → due date, #backlog / #待辦池 / #待處理 / #進行中 / #記 → where it goes, @[日期]時間[-時間] → calendar event.
+    // "明天15:00"、"15:00"（今天已經過了就是明天）或只有日期。
+    static bool TryParseDue(string s, out DateTime date, out TimeSpan? time)
+    {
+        time = null;
+        var m = Regex.Match(s, @"^(?<d>.*?)(?<h>\d{1,2})[:：](?<m>\d{2})$");
+        if (!m.Success) return NaturalDateParser.TryParse(s, out date, out _);
+        date = default;
+        if (!TryTime(m.Groups["h"].Value, m.Groups["m"].Value, out var t)) return false;
+        time = t;
+        if (m.Groups["d"].Value is { Length: > 0 } day) return NaturalDateParser.TryParse(day, out date, out _);
+        date = DateTime.Today.AddDays(t > DateTime.Now.TimeOfDay ? 0 : 1);
+        return true;
+    }
+
+    // !日期[時間] → due date（時間也可以隔一格寫在 ! 或 ~ 後面）, #backlog / #待辦池 / #待處理 / #進行中 / #記 → where it goes, @[日期]時間[-時間] → calendar event.
     public static QuickEntry Parse(string text)
     {
         DateTime? due = null;
@@ -46,15 +62,23 @@ record QuickEntry(string Title, DateTime? Due, bool Backlog, int Column, DateTim
         var column = 0;
         var repeat = "";
         DateTime? first = null;
+        TimeSpan? dueTime = null;
+        var takesTime = false; // 上一個字是 ! 或 ~，後面可以接時間
         var words = new List<string>();
 
         foreach (var word in Regex.Split(text.Trim(), @"\s+").Where(w => w.Length > 0))
         {
             var mark = word[0];
             var rest = word[1..];
-            if (rest.Length > 0 && mark is '!' or '！' && NaturalDateParser.TryParse(rest, out var d, out _))
+            if (takesTime && Regex.Match(word, @"^(\d{1,2})[:：](\d{2})$") is { Success: true } clock && TryTime(clock.Groups[1].Value, clock.Groups[2].Value, out var at))
             {
-                due = d;
+                (dueTime, takesTime) = (at, false);
+                continue;
+            }
+            takesTime = false;
+            if (rest.Length > 0 && mark is '!' or '！' && TryParseDue(rest, out var d, out var time))
+            {
+                (due, dueTime, takesTime) = (d, time ?? dueTime, time == null);
                 continue;
             }
             if (rest.Length > 0 && mark is '#' or '＃')
@@ -69,7 +93,7 @@ record QuickEntry(string Title, DateTime? Due, bool Backlog, int Column, DateTim
             }
             if (mark is '~' or '～' && TryParseRepeat(rest, out var every, out var start1))
             {
-                (repeat, first) = (every, start1);
+                (repeat, first, takesTime) = (every, start1, true);
                 continue;
             }
             if (rest.Length > 0 && mark is '@' or '＠' && TryParseTime(rest, out var day, out var start, out var end))
@@ -82,7 +106,7 @@ record QuickEntry(string Title, DateTime? Due, bool Backlog, int Column, DateTim
         }
 
         var title = string.Join(' ', words);
-        if (note || from is not TimeSpan f) return new QuickEntry(title, due ?? first, backlog && repeat.Length == 0, column, null, null, note, repeat);
+        if (note || from is not TimeSpan f) return new QuickEntry(title, due ?? first, backlog && repeat.Length == 0, column, null, null, note, repeat, dueTime);
         var date = (eventDay ?? due ?? DateTime.Today).Date;
         var endTime = to is TimeSpan t && t > f ? t : f.Add(TimeSpan.FromHours(1));
         return new QuickEntry(title, due, backlog, column, date + f, date + endTime);
@@ -106,8 +130,12 @@ record QuickEntry(string Title, DateTime? Due, bool Backlog, int Column, DateTim
                 foreach (var w in new[] { "今天", "明天", "後天", "這週五", "下週一", "下週五" })
                     if (w.StartsWith(rest) && NaturalDateParser.TryParse(w, out var d, out _))
                         list.Add(("!" + w, w, Day(d)));
-                if (list.Count == 0 && rest.Length > 0 && NaturalDateParser.TryParse(rest, out var typed, out var left) && left.Length == 0)
-                    list.Add(("!" + rest, rest, Day(typed)));
+                if (list.Count == 0 && Regex.Match(rest, @"^(?<d>\D+)(?<h>\d{1,2})$") is { Success: true } hour && int.Parse(hour.Groups["h"].Value) < 24
+                    && NaturalDateParser.TryParse(hour.Groups["d"].Value, out var on, out var extra) && extra == hour.Groups["d"].Value) // 整段都是日期時，剩下的會是原文
+                    foreach (var minute in new[] { "00", "30" }) list.Add(($"!{rest}:{minute}", $"{rest}:{minute}", $"{Day(on)}，前 {TodoTask.RemindMinutes} 分鐘提醒"));
+                if (list.Count == 0 && rest.Length > 0 && TryParseDue(rest, out var typed, out var clock)
+                    && (clock != null || NaturalDateParser.TryParse(rest, out _, out var left) && left == rest))
+                    list.Add(("!" + rest, rest, $"{Day(typed)} {TodoTask.Clock(clock)}".TrimEnd()));
                 list.Add(("", "選擇日期…", "開啟日曆"));
                 break;
             }

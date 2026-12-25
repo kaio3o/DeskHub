@@ -26,7 +26,7 @@ public partial class MainWindow
                 : t.IsOverdue ? ("Error", "逾期", 1)
                 : !t.InBacklog && t.Column == 1 ? ("Accent", "進行中", 2)
                 : ("Yellow", t.InBacklog ? "待辦池" : "截止", 3);
-            marks.Add(new DayMark(Res(color), kind, "", t.Title, order));
+            marks.Add(new DayMark(Res(color), kind, t.DueClock, t.Title, order));
         }
         return marks.OrderBy(m => m.Order).ToList();
     }

@@ -213,7 +213,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         {
             var column = Columns[i].Column;
             var tasks = Hub.Tasks.Where(t => Matches(t, boards)).Where(t => column == Backlog ? t.InBacklog && !t.IsDone : column == 2 ? t.IsDone : !t.InBacklog && t.Column == column);
-            var ordered = (column == 2 ? tasks.OrderByDescending(t => t.CompletedAt) : tasks.OrderBy(t => t.DueDate ?? DateTime.MaxValue)).ToList();
+            var ordered = (column == 2 ? tasks.OrderByDescending(t => t.CompletedAt) : tasks.OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue)).ToList();
             counts[i].Text = ordered.Count.ToString();
             lists[i].Children.Clear();
             foreach (var task in ordered.Take(column == 2 ? DoneLimit : int.MaxValue))
@@ -288,9 +288,9 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
             });
         }
         if (task.IsDone) { if (task.CompletedAt is DateTime at) Fact("\uE73E", $"{at:M月d日 HH:mm} 完成"); }
-        else if (task.DueDate is DateTime due)
+        else if (task.DueDate != null)
         {
-            var (text, color) = DueText(due);
+            var (text, color) = DueText(task);
             Fact("\uE787", text, color);
         }
         if (task.Repeating) Fact("\uE8EE", Repeats.Name(task.Repeat) + (task.RepeatedToday ? "，今天做過了" : ""), task.RepeatedToday ? "Green" : "Subtle");
@@ -335,10 +335,13 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         return card;
     }
 
-    internal static (string Text, string Color) DueText(DateTime due)
+    internal static (string Text, string Color) DueText(TodoTask task)
     {
+        var due = task.DueDate!.Value;
         var days = (due.Date - DateTime.Today).Days;
-        return (days switch { < 0 => $"{due:M月d日}，逾期 {-days} 天", 0 => "今天截止", 1 => "明天截止", <= 14 => $"{due:M月d日}，剩 {days} 天", _ => $"{due:M月d日}" },
+        var time = task.DueTime == null ? "" : $" {task.DueClock}";
+        var gap = time.Length > 0 ? " " : "";
+        return (days switch { < 0 => $"{due:M月d日}{time}，逾期 {-days} 天", 0 => $"今天{time}{gap}截止", 1 => $"明天{time}{gap}截止", <= 14 => $"{due:M月d日}{time}，剩 {days} 天", _ => $"{due:M月d日}{time}" },
             days < 0 ? "Error" : days <= 1 ? "Accent" : "Subtle");
     }
 
@@ -387,19 +390,23 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         var clear = Ui.Btn("沒有期限", null, () => calendar.SelectedDate = null, "WsGhost");
         clear.HorizontalAlignment = HorizontalAlignment.Left;
         clear.Margin = new Thickness(0, 6, 0, 0);
+        var time = Dialogs.TimeBox(task.DueTime);
+        var timeLabel = Dialogs.Text($"時間（前 {TodoTask.RemindMinutes} 分鐘提醒）", 6);
+        timeLabel.Margin = new Thickness(0, 10, 0, 6);
         var repeat = new ComboBox { ItemsSource = Repeats.Keys.Select(Repeats.Name).ToList(), SelectedIndex = Math.Max(0, Array.IndexOf(Repeats.Keys, task.Repeat)) };
         System.Windows.Automation.AutomationProperties.SetName(repeat, "重複");
         var repeatLabel = Dialogs.Text("重複", 6);
         repeatLabel.Margin = new Thickness(0, 10, 0, 6);
-        var right = new StackPanel { Width = 240, Margin = new Thickness(20, 0, 0, 0), Children = { Dialogs.Text("截止日", 6), calendar, clear, repeatLabel, repeat } };
+        var right = new StackPanel { Width = 240, Margin = new Thickness(20, 0, 0, 0), Children = { Dialogs.Text("截止日", 6), calendar, clear, timeLabel, time, repeatLabel, repeat } };
         DockPanel.SetDock(right, Dock.Right);
 
         if (!Dialogs.Show(Window.GetWindow(this), heading, new DockPanel { Children = { right, left } }, okText, focus: title, width: 580)) return;
         if (title.Text.Trim() is not { Length: > 0 } text) return;
         task.Title = text;
         task.Note = note.Text.Trim();
-        task.DueDate = calendar.SelectedDate;
+        task.DueDate = calendar.SelectedDate ?? (time.SelectedValue != null ? DateTime.Today : null); // 只選時間就是今天
         task.SetRepeat(Repeats.Keys[repeat.SelectedIndex]);
+        if (task.DueDate != null) task.DueTime = (TimeSpan?)time.SelectedValue;
         if (!Hub.Tasks.Contains(task)) Hub.Tasks.Add(task);
         Hub.Commit(ChangeSource.Tasks);
     }

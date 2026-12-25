@@ -23,6 +23,7 @@ sealed class TrayIcon : IDisposable
             Font = new Font(menu.Font, FontStyle.Bold),
         };
         menu.Items.Add(openWorkspace);
+        menu.Items.Add(new Forms.ToolStripMenuItem("快速記錄", null, (_, _) => app.Dispatcher.Invoke(QuickCapture.Toggle)));
         var openSettings = new Forms.ToolStripMenuItem("開啟設定", null, (_, _) => app.Dispatcher.Invoke(SettingsWindow.Open));
         menu.Items.Add(openSettings);
         menu.Items.Add(new Forms.ToolStripMenuItem("回收桶", null, (_, _) => app.Dispatcher.Invoke(() => Trash.Open(null))));

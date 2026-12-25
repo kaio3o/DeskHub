@@ -90,12 +90,12 @@ public partial class MainWindow
     static IEnumerable<TodoTask> ColumnTasks(int c) => c switch
     {
         2 => Hub.Tasks.Where(t => !t.InBacklog && t.IsDone && t.CompletedAt?.Date == DateTime.Today).OrderByDescending(t => t.CompletedAt),
-        _ => Hub.Tasks.Where(t => !t.InBacklog && t.Column == c && (c != 0 || !t.Repeating)).OrderBy(t => t.DueDate ?? DateTime.MaxValue),
+        _ => Hub.Tasks.Where(t => !t.InBacklog && t.Column == c && (c != 0 || !t.Repeating)).OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue),
     };
 
     void RenderRoutines()
     {
-        var tasks = Hub.Tasks.Where(t => t.IsRoutineToday).OrderBy(t => t.RepeatedToday).ThenBy(t => t.DueDate).ToList();
+        var tasks = Hub.Tasks.Where(t => t.IsRoutineToday).OrderBy(t => t.RepeatedToday).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue).ThenBy(t => t.DueDate).ToList();
         RoutineRow.Visibility = tasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         RoutineTitle.Text = $"每日必做 {tasks.Count(t => t.RepeatedToday)}/{tasks.Count}";
         RoutinePanel.Children.Clear();
@@ -104,7 +104,7 @@ public partial class MainWindow
             var done = task.RepeatedToday;
             var title = new TextBlock
             {
-                Text = task.Title, MaxWidth = 220, FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
+                Text = $"{task.DueClock} {task.Title}".TrimStart(), MaxWidth = 220, FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
                 Foreground = Res(done ? "Faint" : "Text"), TextDecorations = done ? TextDecorations.Strikethrough : null,
             };
             var button = new Button
@@ -233,7 +233,8 @@ public partial class MainWindow
             : d == DateTime.Today ? "今天"
             : d == DateTime.Today.AddDays(1) ? "明天"
             : $"{d:M月d日}";
-        if (deadline && !task.IsOverdue) text = d == DateTime.Today ? "今天截止" : $"{d:M月d日}截止";
+        if (task.DueTime != null) text += " " + task.DueClock;
+        if (deadline && !task.IsOverdue) text = (d == DateTime.Today ? "今天" : $"{d:M月d日}") + (task.DueTime == null ? "" : $" {task.DueClock} ") + "截止";
 
         var (bg, fg) = task.IsOverdue ? ("ErrorSoft", "Error") : deadline ? ("Accent", "AccentText") : ("", "Subtle");
         return new Border
@@ -293,6 +294,14 @@ public partial class MainWindow
         Add("截止日設為今天", () => { task.DueDate = DateTime.Today; Hub.Commit(ChangeSource.Tasks); });
         Add("截止日設為明天", () => { task.DueDate = DateTime.Today.AddDays(1); Hub.Commit(ChangeSource.Tasks); });
         if (task.DueDate.HasValue) Add("清除截止日", () => { task.DueDate = null; Hub.Commit(ChangeSource.Tasks); });
+        Add("設定時間…", () =>
+        {
+            var time = Dialogs.TimeBox(task.DueTime);
+            if (!Dialogs.Show(this, "截止時間", new StackPanel { Children = { Dialogs.Text($"到期前 {TodoTask.RemindMinutes} 分鐘會提醒。" + (task.DueDate == null ? "還沒有截止日，會設成今天。" : ""), 10), time } }, "儲存")) return;
+            if (time.SelectedValue != null) task.DueDate ??= DateTime.Today;
+            task.DueTime = (TimeSpan?)time.SelectedValue;
+            Hub.Commit(ChangeSource.Tasks);
+        });
         var repeat = new MenuItem { Header = "重複" };
         foreach (var key in Repeats.Keys)
         {
@@ -361,7 +370,7 @@ public partial class MainWindow
 
     void RenderBacklog()
     {
-        var tasks = Hub.Tasks.Where(t => t.InBacklog).OrderBy(t => t.DueDate ?? DateTime.MaxValue).ToList();
+        var tasks = Hub.Tasks.Where(t => t.InBacklog).OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue).ToList();
         BacklogTabText.Text = $"待辦池 · {tasks.Count}";
         BacklogList.Children.Clear();
         for (var i = 0; i < tasks.Count; i++) BacklogList.Children.Add(BuildBacklogRow(tasks[i], i == tasks.Count - 1));
@@ -405,29 +414,10 @@ public partial class MainWindow
         e.Handled = true;
     }
 
-    // 從外面拖進來或貼上的內容變成任務。
     void AddTasks(List<NoteItem> items, bool backlog, int column)
     {
-        var added = new List<TodoTask>();
-        foreach (var item in items)
-        {
-            if (item.ToTask() is not TodoTask task) continue;
-            task.InBacklog = backlog;
-            task.SetColumn(column);
-            added.Add(task);
-            var host = task.Title;
-            Intake.NameLink(item.Content, title =>
-            {
-                if (task.Title != host || !Hub.Tasks.Contains(task)) return;
-                task.Title = title;
-                Hub.Commit(ChangeSource.Tasks);
-            });
-        }
-        if (added.Count == 0) return;
-        Hub.Tasks.AddRange(added);
         if (backlog) showNotes = false;
-        Hub.Commit(ChangeSource.Tasks);
-        ShowHint(added.Count == 1 ? $"已新增：{added[0].Title}" : $"已新增 {added.Count} 個任務");
+        if (Intake.AddTasks(items, backlog, column) is { Length: > 0 } added) ShowHint(added);
     }
 
     void BacklogDrop(object sender, DragEventArgs e)

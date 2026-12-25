@@ -12,6 +12,7 @@ class Settings
     public bool Locked { get; set; } = true;
     public bool ConfirmDelete { get; set; } = true;
     public bool Notify { get; set; } = true;
+    public string CaptureHotkey { get; set; } = QuickCapture.Hotkeys[0]; // 空字串代表不使用
     public bool WorkspaceHideOnClose { get; set; } = false; // 預設關閉直接 Close() 釋放；開啟則隱藏至背景保留快取
     public string LastBoardId { get; set; } = "";
     public bool SidebarOpen { get; set; } // 工作站側邊欄上次拉開還是收起

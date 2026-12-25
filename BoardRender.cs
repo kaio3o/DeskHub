@@ -316,7 +316,7 @@ sealed partial class CanvasBoardView
                     HorizontalAlignment = HorizontalAlignment.Left,
                     Child = new TextBlock
                     {
-                        Text = $"{due:M/d} 截止",
+                        Text = $"{due:M/d} {linkedTask.DueClock}".TrimEnd() + " 截止",
                         FontSize = 10.5,
                         Foreground = Ui.Res(linkedTask.IsOverdue ? "Error" : "Subtle"),
                     },

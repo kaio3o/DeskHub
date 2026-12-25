@@ -96,7 +96,7 @@ sealed partial class CanvasBoardView
     {
         backlogDrawerList.Children.Clear();
         var here = board.Nodes.Select(n => n.LinkedTaskId).ToHashSet();
-        var tasks = Hub.Tasks.Where(t => !t.IsDone).OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.InBacklog).ToList();
+        var tasks = Hub.Tasks.Where(t => !t.IsDone).OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue).ThenBy(t => t.InBacklog).ToList();
         var (placed, waiting) = (tasks.Where(t => here.Contains(t.Id)).ToList(), tasks.Where(t => !here.Contains(t.Id)).ToList());
         backlogCount.Text = tasks.Count.ToString();
 
@@ -125,7 +125,7 @@ sealed partial class CanvasBoardView
         var text = new StackPanel { Children = { new TextBlock { Text = task.Title, FontSize = 13.5, Foreground = Ui.Res(placed ? "Subtle" : "Text"), TextWrapping = TextWrapping.Wrap } } };
         var facts = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
         void Fact(string s, string color) => facts.Children.Add(new TextBlock { Text = s, FontSize = 12, Foreground = Ui.Res(color), Margin = new Thickness(0, 0, 12, 0), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 200 });
-        if (task.DueDate is DateTime due) { var (s, color) = KanbanView.DueText(due); Fact(s, color); }
+        if (task.DueDate != null) { var (s, color) = KanbanView.DueText(task); Fact(s, color); }
         if (!task.InBacklog && task.Column == 1) Fact("進行中", "Accent");
         if (otherBoard != null) Fact($"在「{otherBoard}」", "Subtle");
         if (facts.Children.Count > 0) text.Children.Add(facts);

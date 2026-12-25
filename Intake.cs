@@ -34,6 +34,30 @@ static partial class Intake
         return [new NoteItem { Title = WebUrl(body)?.Host ?? "", Content = body }];
     }
 
+    // 從外面拖進來或貼上的內容變成任務，回傳要顯示的結果；空字串代表沒有可加的。
+    public static string AddTasks(List<NoteItem> items, bool backlog, int column)
+    {
+        var added = new List<TodoTask>();
+        foreach (var item in items)
+        {
+            if (item.ToTask() is not TodoTask task) continue;
+            task.InBacklog = backlog;
+            task.SetColumn(column);
+            added.Add(task);
+            var host = task.Title;
+            NameLink(item.Content, title =>
+            {
+                if (task.Title != host || !Hub.Tasks.Contains(task)) return;
+                task.Title = title;
+                Hub.Commit(ChangeSource.Tasks);
+            });
+        }
+        if (added.Count == 0) return "";
+        Hub.Tasks.AddRange(added);
+        Hub.Commit(ChangeSource.Tasks);
+        return added.Count == 1 ? $"已新增：{added[0].Title}" : $"已新增 {added.Count} 個任務";
+    }
+
     public static Uri? WebUrl(string text) =>
         !text.Any(char.IsWhiteSpace) && Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri : null;
 

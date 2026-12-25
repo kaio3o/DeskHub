@@ -65,6 +65,8 @@ public partial class App : Application
         };
         main.Show();
         Reminders.ShowDay = main.ShowDay;
+        if (!QuickCapture.Register(Settings.Current.CaptureHotkey))
+            Toast.Post("快速記錄", $"{Settings.Current.CaptureHotkey} 被其他程式占用", "點這裡到設定換一組熱鍵。", Palette.Res("Error"), SettingsWindow.Open);
         Trash.PurgeExpired();
 
         // Past midnight "today" moves on; Google is re-read every 10 minutes.
@@ -391,6 +393,53 @@ public partial class App : Application
         return ok && Directory.GetFiles(At("logs")).Length == 3 && File.ReadAllText(At("logs/deskhub.log")).Contains("第 4 次");
     }
 
+    static bool DueTimeTest()
+    {
+        var today = DateTime.Today;
+        TimeSpan At(int h, int m = 0) => new(h, m, 0);
+        bool Reads(string text, string title, DateTime? due, TimeSpan? time) =>
+            QuickEntry.Parse(text).ToTask() is var t && t.Title == title && t.DueDate == due && t.DueTime == time;
+
+        var ok = Reads("交報告 !明天 15:00", "交報告", today.AddDays(1), At(15))
+            && Reads("交報告 !明天15:00", "交報告", today.AddDays(1), At(15))
+            && Reads("!明天 9:30 交報告", "交報告", today.AddDays(1), At(9, 30))
+            && Reads("交報告 !明天 #進行中 15:00", "交報告 15:00", today.AddDays(1), null) // 時間要緊接在日期後面
+            && Reads("看 15:00 的比賽 !明天", "看 15:00 的比賽", today.AddDays(1), null)
+            && Reads("x !明天 25:00", "x 25:00", today.AddDays(1), null)
+            && Reads("x !明天25:00", "x !明天25:00", null, null)
+            && Reads("吃藥 ~每天 8:00", "吃藥", today, At(8))
+            && QuickEntry.Parse("x !0:00") is { DueTime: { } midnight } soon && midnight == At(0) && soon.Due == today.AddDays(1)
+            && QuickEntry.Suggest("!明天15", DateTime.Now)[0].Token == "!明天15:00"
+            && QuickEntry.Suggest("!12/30", DateTime.Now)[0].Token == "!12/30";
+
+        // 前 10 分鐘提醒一次，延後再一次；改時間會重新提醒，隔天就不再補
+        var task = new TodoTask { DueDate = today, DueTime = At(15) };
+        var due = today + At(15);
+        ok &= !task.NeedsReminder(due.AddMinutes(-11)) && task.NeedsReminder(due.AddMinutes(-10)) && task.NeedsReminder(due.AddHours(2))
+            && !task.NeedsReminder(due.AddDays(1));
+        task.MarkReminded();
+        ok &= !task.NeedsReminder(due);
+        task.SnoozeUntil = due.AddMinutes(5);
+        ok &= !task.NeedsReminder(due) && task.NeedsReminder(due.AddMinutes(5));
+        task.MarkReminded();
+        task.DueTime = At(16);
+        ok &= task.NeedsReminder(due.AddMinutes(50));
+
+        // 重複到下一次、存檔再讀回來都留著時間；清掉日期就一起清掉
+        task.SetRepeat("daily");
+        task.SetColumn(2);
+        ok &= task.DueAt == today.AddDays(1) + At(16) && !task.NeedsReminder(due);
+        var copy = System.Text.Json.JsonSerializer.Deserialize<TodoTask>(System.Text.Json.JsonSerializer.Serialize(task))!;
+        ok &= copy.DueAt == task.DueAt;
+        copy.DueDate = null;
+        ok &= copy.DueTime == null;
+
+        ok &= QuickCapture.Hotkeys.All(k => k == "" || QuickCapture.TryParse(k, out _, out _))
+            && QuickCapture.TryParse("Win+Alt+Space", out var mods, out var key) && (mods, key) == (9u, 0x20u)
+            && !QuickCapture.TryParse("Space", out _, out _) && !QuickCapture.TryParse("Ctrl+", out _, out _);
+        return ok;
+    }
+
     static bool RepeatTest()
     {
         var today = DateTime.Today;
@@ -548,7 +597,7 @@ public partial class App : Application
         try
         {
             var safeOk = DataSafetyTest() && TrashTest() && BackupTest(dir.CreateSubdirectory("backup").FullName)
-                && RepeatTest() && IntakeTest(dir.FullName) && GoogleTest();
+                && RepeatTest() && DueTimeTest() && IntakeTest(dir.FullName) && GoogleTest();
 
             var path = Path.Combine(dir.FullName, "todo.json");
             var store = new JsonStore<List<TodoTask>>(path);

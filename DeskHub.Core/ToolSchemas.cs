@@ -69,6 +69,13 @@ static class ToolSchemas
         return schema;
     }
 
+    static JsonObject NullableTime()
+    {
+        var schema = Id("HH:mm，24 小時制，要有截止日；到期前 10 分鐘會提醒。null 清除時間。");
+        schema["type"] = new JsonArray("string", "null");
+        return schema;
+    }
+
     static JsonObject NullableDate()
     {
         var schema = Id("YYYY-MM-DD；null 清除截止日。");
@@ -169,6 +176,7 @@ static class ToolSchemas
             ["column"] = Column("0 待處理、1 進行中、2 已完成。只傳 column 會把任務移出待辦池。"),
             ["inBacklog"] = Bool("只傳 true 會把任務移回待辦池並回到 0。"),
             ["dueDate"] = NullableDate(),
+            ["dueTime"] = NullableTime(),
             ["colorTag"] = OneOf(BoardColors, ColorRule),
             ["repeat"] = OneOf(Repeats.Keys, "重複頻率，review 是遺忘曲線，空字串取消重複。重複任務設成 column 2 時會記為完成，並回到 0、把截止日推到下一次。"),
             ["steps"] = List(Obj(new() { ["name"] = Title(), ["done"] = Bool() }, "name", "done"), 100),

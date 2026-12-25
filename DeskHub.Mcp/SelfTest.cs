@@ -102,6 +102,14 @@ static class SelfTest
         Run(data, "upsert_task", $$"""{"id":"{{id}}","column":2}""");
         Check(task is { Column: 0, Repeat: "daily", RepeatCount: 1 } && task.DueDate == DateTime.Today.AddDays(1), "完成重複任務會排到下一次");
         Run(data, "upsert_task", $$"""{"id":"{{id}}","repeat":"","column":1,"dueDate":null}""");
+        Run(data, "upsert_task", $$"""{"id":"{{id}}","dueDate":"2026-12-31","dueTime":"15:00"}""");
+        Check(task.DueAt == new DateTime(2026, 12, 31, 15, 0, 0), "截止時間寫得進去");
+        Run(data, "upsert_task", $$"""{"id":"{{id}}","dueDate":"2027-01-02"}""");
+        Check((string?)Run(data, "list_tasks", """{"query":"買票"}""")["tasks"]![0]!["dueTime"] == "15:00", "只改日期時保留時間");
+        Throws("INVALID_ARGS", "不存在的時間", () => Run(data, "upsert_task", $$"""{"id":"{{id}}","dueTime":"24:00"}"""));
+        Run(data, "upsert_task", $$"""{"id":"{{id}}","dueDate":null}""");
+        Check(task.DueTime == null, "清掉截止日會一起清掉時間");
+        Throws("INVALID_ARGS", "沒有截止日不能只給時間", () => Run(data, "upsert_task", $$"""{"id":"{{id}}","dueTime":"15:00"}"""));
         note.Archived = true;
         Check((int)Run(data, "list_notes", "{}")["count"]! == data.Notes.Count - 1 && (int)Run(data, "list_notes", """{"includeArchived":true}""")["count"]! == data.Notes.Count, "封存的隨手記預設不列出");
         note.Archived = false;

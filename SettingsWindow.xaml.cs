@@ -38,6 +38,8 @@ public partial class SettingsWindow : Window
         AccentHexBox.Text = s.AccentOverride ?? "";
         UpdateResetAccentButton();
         NotifyBox.IsChecked = s.Notify;
+        HotkeyBox.ItemsSource = QuickCapture.Hotkeys.Select(k => k.Length == 0 ? "不使用" : k).ToList();
+        HotkeyBox.SelectedIndex = Array.IndexOf(QuickCapture.Hotkeys, s.CaptureHotkey);
         ConfirmDeleteBox.IsChecked = s.ConfirmDelete;
         WorkspaceHideOnCloseBox.IsChecked = s.WorkspaceHideOnClose;
 
@@ -249,6 +251,23 @@ public partial class SettingsWindow : Window
         Settings.Current.ConfirmDelete = ConfirmDeleteBox.IsChecked == true;
         Settings.Current.WorkspaceHideOnClose = WorkspaceHideOnCloseBox.IsChecked == true;
         Settings.Current.Save();
+    }
+
+    void HotkeyChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || HotkeyBox.SelectedIndex < 0) return;
+        var (old, picked) = (Settings.Current.CaptureHotkey, QuickCapture.Hotkeys[HotkeyBox.SelectedIndex]);
+        if (picked == old) return;
+        if (QuickCapture.Register(picked))
+        {
+            Settings.Current.CaptureHotkey = picked;
+            Settings.Current.Save();
+            Message.Text = "";
+            return;
+        }
+        QuickCapture.Register(old);
+        HotkeyBox.SelectedIndex = Array.IndexOf(QuickCapture.Hotkeys, old);
+        Message.Text = $"{picked} 已被其他程式使用，請換一組。";
     }
 
     void TestNotifyClick(object sender, RoutedEventArgs e) => Reminders.Test();
