@@ -178,7 +178,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
         var at = atTop ? 0 : rows.Count;
         for (var d = first; d <= last; d = d.AddDays(1), at++)
         {
-            var row = new DayRow(d, BuildDay(d, [.. Hub.EventsOn(d)], [.. tasks[d].OrderBy(t => t.IsDone)]));
+            var row = new DayRow(d, BuildDay(d, [.. Hub.EventsOn(d)], [.. tasks[d].OrderBy(t => t.IsDone).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue)]));
             Hide(row);
             rows.Insert(at, row);
             list.Children.Insert(at, row.El);
@@ -482,13 +482,14 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
             TextDecorations = isDone ? TextDecorations.Strikethrough : null,
         });
 
-        if (task.DueDate is DateTime due && (isDone || isOverdue))
+        if (task.DueDate is DateTime due && (isDone || isOverdue || task.DueTime != null))
         {
             info.Children.Add(new TextBlock
             {
                 Text = isDone
                     ? $"完成於 {(task.CompletedAt ?? due):M/d HH:mm}"
-                    : $"逾期 {(DateTime.Today - due.Date).Days} 天，原定 {due:M/d}",
+                    : isOverdue ? $"逾期 {(DateTime.Today - due.Date).Days} 天，原定 {due:M/d} {task.DueClock}".TrimEnd()
+                    : $"{task.DueClock} 截止",
                 FontSize = 11.5,
                 Foreground = Ui.Res(isOverdue ? "Error" : "Subtle"),
                 Margin = new Thickness(0, 2, 0, 0),

@@ -236,8 +236,8 @@ sealed class CalendarView : UserControl, IWorkspaceTabView
 
         var items = Hub.EventsOn(day)
             .Select(ev => Line(Palette.Event(ev), ev.IsAllDay || ev.Start.Date != day ? "" : ev.Start.ToString("HH:mm"), ev.Title, false, false))
-            .Concat(Hub.Tasks.Where(t => t.DueDate?.Date == day).OrderBy(t => t.IsDone)
-                .Select(t => Line(Ui.Res(t.IsOverdue ? "Error" : "Accent"), "", t.Title, true, t.IsDone)))
+            .Concat(Hub.Tasks.Where(t => t.DueDate?.Date == day).OrderBy(t => t.IsDone).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue)
+                .Select(t => Line(Ui.Res(t.IsOverdue ? "Error" : "Accent"), t.DueClock, t.Title, true, t.IsDone)))
             .ToList();
         var shown = items.Count <= lines ? items.Count : lines - 1;
         foreach (var item in items.Take(shown)) stack.Children.Add(item);

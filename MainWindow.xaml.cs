@@ -12,7 +12,7 @@ public partial class MainWindow : Window
     internal const string DragFormat = "DeskHub.Task";
     const string Hint = "提示：! 截止日、# 類型或隨手記、@ 日曆行程、~ 重複；打出符號會跳出選項，Tab 或 Enter 套用。";
     static readonly string[] Weekdays = ["日", "一", "二", "三", "四", "五", "六"];
-    static readonly string[] ColumnNames = ["待處理", "進行中", "已完成"];
+    internal static readonly string[] ColumnNames = ["待處理", "進行中", "已完成"];
     static readonly Placement Fallback = new(40, 40, 1160, 590);
 
     DateTime month = new(DateTime.Today.Year, DateTime.Today.Month, 1);
@@ -31,11 +31,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         ((FrameworkElement)Root.Child).SizeChanged += (_, _) => ClipRootContent();
-        InputBox.Loaded += (_, _) =>
-        {
-            if (InputBox.Template.FindName("PART_ContentHost", InputBox) is ScrollViewer host)
-                host.ScrollChanged += (_, _) => InputMirrorShift.X = -host.HorizontalOffset;
-        };
+        Input.Added += InputAdded;
+        Input.Message += (text, error) => ShowHint(text, error);
         foreach (var name in new[] { "一", "二", "三", "四", "五", "六", "日" })
         {
             var tb = new TextBlock { Text = name, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center };
@@ -43,7 +40,6 @@ public partial class MainWindow : Window
             WeekNames.Children.Add(tb);
         }
         BuildColumns();
-        DataObject.AddPastingHandler(InputBox, InputPasting);
 
         noteSaveTimer.Tick += (_, _) =>
         {

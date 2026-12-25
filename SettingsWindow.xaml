@@ -123,7 +123,11 @@
           <CheckBox x:Name="StartupBox" Content="Windows 開機時自動啟動 DeskHub" Click="StartupClick" Margin="0,10,0,0"/>
           <DockPanel Margin="0,8,0,0">
             <Button DockPanel.Dock="Right" Content="測試" Click="TestNotifyClick" MinHeight="26" Padding="10,2"/>
-            <CheckBox x:Name="NotifyBox" Content="右下角提醒：行程前 10 分鐘、每天 9 點後的截止任務" Click="OptionClick" VerticalAlignment="Center"/>
+            <CheckBox x:Name="NotifyBox" Content="右下角提醒：行程與任務前 10 分鐘、每天 9 點後的截止任務" Click="OptionClick" VerticalAlignment="Center"/>
+          </DockPanel>
+          <DockPanel Margin="0,8,0,0">
+            <ComboBox x:Name="HotkeyBox" DockPanel.Dock="Right" Width="170" SelectionChanged="HotkeyChanged" AutomationProperties.Name="快速記錄熱鍵"/>
+            <TextBlock Text="快速記錄熱鍵（在任何程式都能用）" VerticalAlignment="Center"/>
           </DockPanel>
           <CheckBox x:Name="ConfirmDeleteBox" Content="刪除任務或隨手記前先確認" Click="OptionClick" Margin="0,8,0,0"/>
           <CheckBox x:Name="WorkspaceHideOnCloseBox" Content="關閉工作站視窗時隱藏至背景（保留快取，預設直接關閉釋放）" Click="OptionClick" Margin="0,8,0,0"/>

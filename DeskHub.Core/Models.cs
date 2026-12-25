@@ -43,7 +43,10 @@ class TodoTask
     public int Column { get; set; } // 0 待處理, 1 進行中, 2 已完成
     public bool InBacklog { get; set; } // 待辦池：無限期，拖進看板才算待處理
     public DateTime? CompletedAt { get; set; }
-    public DateTime? DueDate { get; set; }
+    public DateTime? DueDate { get; set { field = value; if (value == null) DueTime = null; } }
+    public TimeSpan? DueTime { get; set; }         // 截止日當天幾點；和日期分開存，改日期或重複時時間不變
+    public DateTime? RemindedFor { get; set; }     // 已經為哪個截止時間提醒過
+    public DateTime? SnoozeUntil { get; set; }     // 按了延後，到這個時間再提醒一次
     public string Note { get; set; } = "";
     public List<Step> Steps { get; set; } = [];
     public string? GoogleEventId { get; set; }
@@ -57,6 +60,12 @@ class TodoTask
     public int RepeatDay { get; set; }             // 每月固定的日子
     public DateTime? RepeatedAt { get; set; }      // 上次完成的時間
     public DateTime? RepeatedDue { get; set; }     // 上次完成前的截止日，按錯時用來還原
+
+    [JsonIgnore]
+    public DateTime? DueAt => DueDate?.Date + DueTime;
+    [JsonIgnore]
+    public string DueClock => Clock(DueTime);
+    public static string Clock(TimeSpan? time) => time?.ToString(@"hh\:mm") ?? "";
 
     [JsonIgnore]
     public bool Repeating => Repeat.Length > 0;
@@ -91,6 +100,17 @@ class TodoTask
         Column = column;
         CompletedAt = column == 2 ? DateTime.Now : null;
     }
+
+    public const int RemindMinutes = 10;
+
+    // 前幾天錯過的不再逐一跳，由每天早上的截止提醒彙整。
+    public bool NeedsReminder(DateTime now)
+    {
+        if (IsDone || (InBacklog && Repeating) || DueAt is not DateTime at) return false;
+        return RemindedFor == at ? SnoozeUntil <= now : at.Date >= now.Date && now >= at.AddMinutes(-RemindMinutes);
+    }
+
+    public void MarkReminded() => (RemindedFor, SnoozeUntil) = (DueAt, null);
 
     public void SetRepeat(string key)
     {
