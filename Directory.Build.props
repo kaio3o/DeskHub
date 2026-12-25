@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
     <!-- 主程式與 MCP 共用同一個版本號 -->
-    <Version>2.2.0</Version>
+    <Version>2.3.0</Version>
   </PropertyGroup>
 </Project>
