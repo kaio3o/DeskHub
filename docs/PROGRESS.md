@@ -12,11 +12,10 @@
 
 | 項目 | 狀態 |
 |---|---|
-| 版本 | 2.3.0 已發佈，包含下面「已完成」的 A、B 兩批 |
-| Git | A、B 兩批已合併到 `main`（[PR 1](https://github.com/kaio3o/DeskHub/pull/1)） |
-| 進行中 | C 批在分支 `feature/capture-and-reminders`，已開 PR，還沒發佈 |
+| 版本 | 2.4.0 已發佈，包含下面「已完成」的 A、B、C 三批 |
+| Git | 三批都已合併到 `main`（[PR 1](https://github.com/kaio3o/DeskHub/pull/1)、[PR 2](https://github.com/kaio3o/DeskHub/pull/2)） |
 | 測試 | 主程式與 MCP 兩套自我測試都通過 |
-| 日常使用的 DeskHub | 在設定按「檢查更新」換成 2.3.0 才有這些功能 |
+| 日常使用的 DeskHub | 目前是 2.3.0；在設定按「檢查更新」換成 2.4.0 才有 C 批 |
 
 ## 已完成
 
@@ -69,7 +68,7 @@
 |---|---|---|
 | M1 | 連線精靈 | 設定頁顯示連線狀態，可複製 Claude Code、Codex 指令或 JSON 設定 |
 
-### C 批：快速記錄與時間提醒（尚未發佈）
+### C 批：快速記錄與時間提醒（2.4.0）
 
 | 編號 | 項目 | 現在的行為 | 主要檔案 |
 |---|---|---|---|
