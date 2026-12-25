@@ -14,6 +14,8 @@ class GoogleEvent
     public DateTime End { get; set; }
     public bool IsAllDay { get; set; }
     public string HtmlLink { get; set; } = "";
+    public string Location { get; set; } = "";
+    public string MeetingUrl { get; set; } = "";
     public string? DeskHubTaskId { get; set; }
 
     [JsonIgnore]

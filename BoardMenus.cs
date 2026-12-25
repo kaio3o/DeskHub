@@ -13,7 +13,7 @@ sealed partial class CanvasBoardView
     List<BoardIndexEntry> TabBoards() =>
         BoardStore.LoadTopLevelIndex().Where(x => !x.Shelved || x.Id == navStack[0].BoardId).ToList();
 
-    void RenderBoardTabs()
+    internal void RenderBoardTabs()
     {
         boardTabsPanel.Children.Clear();
         var tabs = TabBoards();
@@ -62,7 +62,7 @@ sealed partial class CanvasBoardView
         menu.Items.Add(new Separator());
         menu.Item("刪除白板…", "\uE74D", () =>
         {
-            if (Dialogs.Confirm(Window.GetWindow(this), $"刪除「{entry.Name}」？", "這塊白板和它的子白板都會刪除，無法復原。連動的任務會留在待辦裡。只是暫時不看的話，可以改用「收起來」。"))
+            if (Dialogs.Confirm(Window.GetWindow(this), $"刪除「{entry.Name}」？", $"這塊白板和它的子白板{Trash.Hint}連動的任務會留在待辦裡。只是暫時不看的話，可以改用「收起來」。"))
                 RemoveBoard(entry);
         }, danger: true);
         return menu;
@@ -119,9 +119,9 @@ sealed partial class CanvasBoardView
             SwitchToTopBoard(next); // 先離開再刪，才不會又被存回去
             if (navStack[0].BoardId == entry.Id) return; // 下一塊讀不到，沒有離開成功
         }
-        BoardStore.DeleteWithChildren(entry.Id);
+        var deleted = BoardStore.TrashWithChildren(entry);
         RenderBoardTabs();
-        SetStatus($"已刪除「{entry.Name}」。");
+        SetStatus(deleted ? $"「{entry.Name}」已移到回收桶。" : $"沒有刪除「{entry.Name}」：有白板讀不到，或回收桶存檔失敗。");
     }
 
     #endregion
@@ -176,6 +176,29 @@ sealed partial class CanvasBoardView
         SaveBoard();
         RenderBoard();
         SetStatus("已移出群組，按 Ctrl+Z 可以復原。");
+    }
+
+    static bool CanBeTask(BoardNode node) => node.Kind is "task" or "text" && TaskOf(node) == null;
+
+    // 選取的任務與文字節點各建立一個連動任務；已經連動的和其他種類的節點略過。
+    void MakeTasks()
+    {
+        var nodes = SelectedNodes.Where(CanBeTask).ToList();
+        var skipped = selection.Count - nodes.Count;
+        foreach (var node in nodes)
+        {
+            // 貼上的文字節點，標題是內容的開頭，不必再寫進備註一次
+            var task = new TodoTask { Title = node.Title.Trim() is { Length: > 0 } title ? title : "未命名任務", Note = node.Content == node.Title ? "" : node.Content, InBacklog = true };
+            if (node.Done) task.SetColumn(2);
+            Hub.Tasks.Add(task);
+            node.Kind = "task";
+            node.Height = Math.Max(node.Height, 132);
+            node.LinkedTaskId = task.Id;
+        }
+        SaveBoard();
+        Hub.Commit(ChangeSource.Boards);
+        RenderBoard();
+        SetStatus((nodes.Count == 1 ? $"「{TaskOf(nodes[0])!.Title}」已加入待辦池" : $"已把 {nodes.Count} 個節點加入待辦池") + (skipped > 0 ? $"，略過 {skipped} 個。" : "。"));
     }
 
     static TodoTask? TaskOf(BoardNode node) =>

@@ -122,23 +122,31 @@ static partial class ThemeFiles
         if (!Directory.Exists(Dir)) return (themes, problems);
         foreach (var path in Directory.GetFiles(Dir, "*.json").Order(StringComparer.OrdinalIgnoreCase))
         {
-            try
-            {
-                if (JsonNode.Parse(File.ReadAllText(path), new JsonNodeOptions { PropertyNameCaseInsensitive = true }) is not JsonObject patch) throw new JsonException("The file must contain a JSON object.");
-                var id = Path.GetFileNameWithoutExtension(path);
-                if (BuiltIn.Any(t => t.Id == id)) throw new JsonException("The file name is the ID of a built-in theme.");
-                var basedOn = patch["basedOn"]?.GetValue<string>() ?? DefaultId;
-                var theme = Merge(BuiltIn.FirstOrDefault(t => t.Id == basedOn) ?? throw new JsonException($"Unknown basedOn: {basedOn}"), patch);
-                (theme.Id, theme.BasedOn, theme.Category) = (id, basedOn, CustomCategory);
-                Check(theme);
-                themes.Add(theme);
-            }
-            catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException or ToolException or IOException or UnauthorizedAccessException)
-            {
-                problems.Add($"{Path.GetFileName(path)}: {e.Message}");
-            }
+            var (theme, problem) = ReadFile(path);
+            if (theme != null) themes.Add(theme);
+            else problems.Add($"{Path.GetFileName(path)}: {problem}");
         }
         return (themes, problems);
+    }
+
+    // 讀不出可用的主題時 Theme 是 null，Problem 是原因。
+    public static (Theme? Theme, string Problem) ReadFile(string path)
+    {
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(path), new JsonNodeOptions { PropertyNameCaseInsensitive = true }) is not JsonObject patch) throw new JsonException("The file must contain a JSON object.");
+            var id = Path.GetFileNameWithoutExtension(path);
+            if (BuiltIn.Any(t => t.Id == id)) throw new JsonException("The file name is the ID of a built-in theme.");
+            var basedOn = patch["basedOn"]?.GetValue<string>() ?? DefaultId;
+            var theme = Merge(BuiltIn.FirstOrDefault(t => t.Id == basedOn) ?? throw new JsonException($"Unknown basedOn: {basedOn}"), patch);
+            (theme.Id, theme.BasedOn, theme.Category) = (id, basedOn, CustomCategory);
+            Check(theme);
+            return (theme, "");
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException or ToolException or IOException or UnauthorizedAccessException)
+        {
+            return (null, e.Message);
+        }
     }
 
     public static void Save(Theme theme) => AtomicFile.Write(Path.Combine(Dir, theme.Id + ".json"), JsonSerializer.Serialize(theme, Options));

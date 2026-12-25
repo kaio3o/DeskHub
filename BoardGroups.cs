@@ -33,6 +33,8 @@ sealed partial class CanvasBoardView
         return (bg, border);
     }
 
+    internal static string ColorName(string tag) => GroupColorTags.FirstOrDefault(t => t.Key == tag).Label ?? tag;
+
     static bool IsGroup(BoardNode node) => node.Kind == "group";
 
     // 群組收合時回傳緊湊摘要卡尺寸，不覆蓋原本展開時的 Width / Height

@@ -40,8 +40,122 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
             Content = grid,
         };
         host.SizeChanged += (_, e) => grid.Width = Math.Max(grid.MinWidth, e.NewSize.Width - 32); // 捲動區內 * 欄會依內容伸縮，給定寬度才會等寬
-        Content = host;
+        var root = new DockPanel();
+        var bar = BuildFilterBar();
+        DockPanel.SetDock(bar, Dock.Top);
+        root.Children.Add(bar);
+        root.Children.Add(host);
+        Content = root;
     }
+
+    #region 篩選
+
+    static readonly (string Name, Func<TodoTask, bool> Match)[] DueFilters =
+    [
+        ("全部", _ => true),
+        ("已逾期", t => t.IsOverdue),
+        ("今天", t => t.DueDate?.Date == DateTime.Today),
+        ("7 天內", t => t.DueDate?.Date is DateTime d && d >= DateTime.Today && d <= DateTime.Today.AddDays(7)),
+        ("沒有截止日", t => t.DueDate == null),
+    ];
+
+    readonly TextBox queryBox = new() { Width = 200, Padding = new Thickness(6, 5, 6, 5), FontSize = 12.5, MinHeight = 30, Tag = "篩選標題或備註", Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
+    int dueFilter;
+    string? colorFilter; // null 是全部
+    string? boardFilter; // 白板 ID，null 是全部，"" 是不在任何白板上
+    Action paintFilters = () => { };
+
+    bool Matches(TodoTask task, Dictionary<string, (string BoardId, string Name)> boards)
+    {
+        var query = queryBox.Text.Trim();
+        return (task.Title.Contains(query, StringComparison.OrdinalIgnoreCase) || task.Note.Contains(query, StringComparison.OrdinalIgnoreCase))
+            && DueFilters[dueFilter].Match(task)
+            && (colorFilter == null || task.ColorTag == colorFilter)
+            && (boardFilter == null || boardFilter == (boards.TryGetValue(task.Id, out var b) ? b.BoardId : ""));
+    }
+
+    UIElement BuildFilterBar()
+    {
+        System.Windows.Automation.AutomationProperties.SetName(queryBox, "篩選任務");
+        queryBox.TextChanged += (_, _) => Refilter();
+        var icon = Ui.Glyph("\uE721", 13);
+        icon.Margin = new Thickness(10, 0, 2, 0);
+        var search = Ui.Float(new StackPanel { Orientation = Orientation.Horizontal, Children = { icon, queryBox } }, 17, 1);
+        search.Margin = new Thickness(0, 0, 8, 6);
+        var bar = new WrapPanel { Margin = new Thickness(20, 6, 20, 4), Children = { search } };
+
+        // 選單每次打開才列出選項，顏色和白板才會是最新的
+        Button Pick(Action<ContextMenu> fill)
+        {
+            Button button = null!;
+            button = Ui.Btn("", null, () =>
+            {
+                var menu = Ui.Menu();
+                fill(menu);
+                menu.PlacementTarget = button;
+                menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+                menu.IsOpen = true;
+            });
+            button.Margin = new Thickness(0, 0, 8, 6);
+            bar.Children.Add(button);
+            return button;
+        }
+        var due = Pick(menu =>
+        {
+            for (var i = 0; i < DueFilters.Length; i++)
+            {
+                var index = i;
+                menu.Item(DueFilters[i].Name, i == dueFilter ? "\uE73E" : "", () => { dueFilter = index; Refilter(); });
+            }
+        });
+        var color = Pick(menu =>
+        {
+            menu.Item("全部", colorFilter == null ? "\uE73E" : "", () => { colorFilter = null; Refilter(); });
+            foreach (var key in Hub.Tasks.Select(t => t.ColorTag).Append(colorFilter ?? "").Distinct().Order())
+                menu.Item(CanvasBoardView.ColorName(key), colorFilter == key ? "\uE73E" : "", () => { colorFilter = key; Refilter(); });
+        });
+        var board = Pick(menu =>
+        {
+            menu.Item("全部", boardFilter == null ? "\uE73E" : "", () => { boardFilter = null; Refilter(); });
+            menu.Item("不在白板上", boardFilter == "" ? "\uE73E" : "", () => { boardFilter = ""; Refilter(); });
+            foreach (var (id, name) in BoardStore.TaskBoards().Values.Distinct().OrderBy(b => b.Name))
+                menu.Item(name, boardFilter == id ? "\uE73E" : "", () => { boardFilter = id; Refilter(); });
+        });
+        var clear = Ui.Btn("清除篩選", "\uE711", () =>
+        {
+            (dueFilter, colorFilter, boardFilter) = (0, null, null);
+            queryBox.Clear();
+            Refilter();
+        }, "WsGhost");
+        clear.Margin = new Thickness(0, 0, 0, 6);
+        bar.Children.Add(clear);
+
+        void Label(Button button, string text, bool on)
+        {
+            ((TextBlock)((StackPanel)button.Content).Children[0]).Text = text;
+            button.Style = Ui.Style(on ? "WsActive" : "WsPill");
+            System.Windows.Automation.AutomationProperties.SetName(button, text);
+        }
+        paintFilters = () =>
+        {
+            Label(due, "截止日：" + DueFilters[dueFilter].Name, dueFilter > 0);
+            Label(color, "顏色：" + (colorFilter == null ? "全部" : CanvasBoardView.ColorName(colorFilter)), colorFilter != null);
+            var name = boardFilter switch { null => "全部", "" => "不在白板上", _ => BoardStore.TaskBoards().Values.FirstOrDefault(b => b.BoardId == boardFilter).Name ?? "（已不存在）" };
+            Label(board, "白板：" + name, boardFilter != null);
+            clear.Visibility = Filtering ? Visibility.Visible : Visibility.Collapsed;
+        };
+        return bar;
+    }
+
+    bool Filtering => dueFilter > 0 || colorFilter != null || boardFilter != null || queryBox.Text.Trim().Length > 0;
+
+    void Refilter()
+    {
+        dirty = true;
+        EnsureSynced();
+    }
+
+    #endregion
 
     Border BuildColumn(int i)
     {
@@ -94,16 +208,17 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         if (!dirty) return;
         dirty = false;
         var boards = BoardStore.TaskBoards();
+        paintFilters();
         for (var i = 0; i < Columns.Length; i++)
         {
             var column = Columns[i].Column;
-            var tasks = Hub.Tasks.Where(t => column == Backlog ? t.InBacklog && !t.IsDone : column == 2 ? t.IsDone : !t.InBacklog && t.Column == column);
+            var tasks = Hub.Tasks.Where(t => Matches(t, boards)).Where(t => column == Backlog ? t.InBacklog && !t.IsDone : column == 2 ? t.IsDone : !t.InBacklog && t.Column == column);
             var ordered = (column == 2 ? tasks.OrderByDescending(t => t.CompletedAt) : tasks.OrderBy(t => t.DueDate ?? DateTime.MaxValue)).ToList();
             counts[i].Text = ordered.Count.ToString();
             lists[i].Children.Clear();
             foreach (var task in ordered.Take(column == 2 ? DoneLimit : int.MaxValue))
                 lists[i].Children.Add(BuildCard(task, boards.TryGetValue(task.Id, out var b) ? b.Name : null));
-            if (ordered.Count == 0) lists[i].Children.Add(Note(Columns[i].Empty));
+            if (ordered.Count == 0) lists[i].Children.Add(Note(Filtering ? "沒有符合篩選的任務" : Columns[i].Empty));
             else if (column == 2 && ordered.Count > DoneLimit) lists[i].Children.Add(Note($"只列出最近 {DoneLimit} 項"));
         }
     }
@@ -116,8 +231,14 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
     Border BuildCard(TodoTask task, string? boardName)
     {
         var doing = !task.InBacklog && task.Column == 1;
-        var check = new CheckBox { IsChecked = task.IsDone, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 10, 0), ToolTip = task.IsDone ? "取消完成" : "標示完成" };
-        check.Click += (_, _) => Move(task, check.IsChecked == true ? 2 : 0);
+        var ticked = task.IsDone || task.RepeatedToday;
+        var check = new CheckBox { IsChecked = ticked, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 10, 0), ToolTip = ticked ? "取消完成" : "標示完成" };
+        check.Click += (_, _) =>
+        {
+            if (!task.RepeatedToday) { Move(task, check.IsChecked == true ? 2 : 0); return; }
+            task.UndoRepeat();
+            Hub.Commit(ChangeSource.Tasks);
+        };
         var title = new TextBlock
         {
             Text = task.Title,
@@ -172,6 +293,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
             var (text, color) = DueText(due);
             Fact("\uE787", text, color);
         }
+        if (task.Repeating) Fact("\uE8EE", Repeats.Name(task.Repeat) + (task.RepeatedToday ? "，今天做過了" : ""), task.RepeatedToday ? "Green" : "Subtle");
         if (task.Steps.Count > 0) Fact("\uE9D5", $"{task.Steps.Count(s => s.Done)}／{task.Steps.Count} 步");
         if (task.Attachments.Count > 0) Fact("\uE723", $"{task.Attachments.Count} 個附件");
         if (boardName != null) Fact("\uF003", boardName);
@@ -223,6 +345,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
     ContextMenu BuildMenu(TodoTask task)
     {
         var menu = Ui.Menu();
+        Intake.AddOpenItem(menu, new MenuItem { Foreground = Ui.Res("Text"), Icon = Ui.Glyph("\uE8A7") }, () => task.Note);
         menu.Item("開啟白板", "\uF003", () => WorkspaceWindow.OpenTask(task));
         menu.Item("編輯", "\uE70F", () => Edit(task, "編輯任務", "儲存"));
         menu.Items.Add(new Separator());
@@ -232,9 +355,8 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         menu.Items.Add(new Separator());
         menu.Item("刪除", "\uE74D", () =>
         {
-            if (Settings.Current.ConfirmDelete && !Dialogs.Confirm(Window.GetWindow(this), "刪除任務", $"「{task.Title}」會被刪除，無法復原。")) return;
-            Hub.QueueGoogleDelete(task);
-            Hub.Tasks.Remove(task);
+            if (Settings.Current.ConfirmDelete && !Dialogs.Confirm(Window.GetWindow(this), "刪除任務", $"「{task.Title}」{Trash.Hint}")) return;
+            if (!Trash.PutTask(task)) return;
             Hub.Commit(ChangeSource.Tasks);
         }, danger: true);
         return menu;
@@ -265,7 +387,11 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         var clear = Ui.Btn("沒有期限", null, () => calendar.SelectedDate = null, "WsGhost");
         clear.HorizontalAlignment = HorizontalAlignment.Left;
         clear.Margin = new Thickness(0, 6, 0, 0);
-        var right = new StackPanel { Width = 240, Margin = new Thickness(20, 0, 0, 0), Children = { Dialogs.Text("截止日", 6), calendar, clear } };
+        var repeat = new ComboBox { ItemsSource = Repeats.Keys.Select(Repeats.Name).ToList(), SelectedIndex = Math.Max(0, Array.IndexOf(Repeats.Keys, task.Repeat)) };
+        System.Windows.Automation.AutomationProperties.SetName(repeat, "重複");
+        var repeatLabel = Dialogs.Text("重複", 6);
+        repeatLabel.Margin = new Thickness(0, 10, 0, 6);
+        var right = new StackPanel { Width = 240, Margin = new Thickness(20, 0, 0, 0), Children = { Dialogs.Text("截止日", 6), calendar, clear, repeatLabel, repeat } };
         DockPanel.SetDock(right, Dock.Right);
 
         if (!Dialogs.Show(Window.GetWindow(this), heading, new DockPanel { Children = { right, left } }, okText, focus: title, width: 580)) return;
@@ -273,6 +399,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         task.Title = text;
         task.Note = note.Text.Trim();
         task.DueDate = calendar.SelectedDate;
+        task.SetRepeat(Repeats.Keys[repeat.SelectedIndex]);
         if (!Hub.Tasks.Contains(task)) Hub.Tasks.Add(task);
         Hub.Commit(ChangeSource.Tasks);
     }

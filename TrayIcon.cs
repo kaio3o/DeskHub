@@ -25,6 +25,7 @@ sealed class TrayIcon : IDisposable
         menu.Items.Add(openWorkspace);
         var openSettings = new Forms.ToolStripMenuItem("開啟設定", null, (_, _) => app.Dispatcher.Invoke(SettingsWindow.Open));
         menu.Items.Add(openSettings);
+        menu.Items.Add(new Forms.ToolStripMenuItem("回收桶", null, (_, _) => app.Dispatcher.Invoke(() => Trash.Open(null))));
         menu.Items.Add(new Forms.ToolStripMenuItem("傳送測試通知", null, (_, _) => app.Dispatcher.Invoke(Reminders.Test)));
         menu.Items.Add(new Forms.ToolStripSeparator());
 

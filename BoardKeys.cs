@@ -109,6 +109,7 @@ sealed partial class CanvasBoardView
 
     #region 復原
 
+    const int UndoLimit = 100; // 每一步都是整塊白板的內容，不設上限會一直吃記憶體
     readonly Stack<string> undo = [], redo = [];
     string saved = "";
 
@@ -131,10 +132,19 @@ sealed partial class CanvasBoardView
         if (now != saved)
         {
             undo.Push(saved);
+            DropOldest(undo, UndoLimit);
             redo.Clear();
             saved = now;
         }
         BoardStore.SaveBoard(board);
+    }
+
+    internal static void DropOldest(Stack<string> steps, int limit)
+    {
+        if (steps.Count <= limit) return;
+        var keep = steps.Take(limit).Reverse().ToList();
+        steps.Clear();
+        foreach (var step in keep) steps.Push(step);
     }
 
     void Travel(Stack<string> back, Stack<string> forth, string nothing)

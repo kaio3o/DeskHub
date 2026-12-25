@@ -10,6 +10,7 @@ namespace DeskHub;
 
 public partial class App : Application
 {
+    const string WaitArg = "--wait-exit";
     static Mutex? single;
 
     [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -25,11 +26,19 @@ public partial class App : Application
             CaptureScreenshots(e.Args[shotIdx + 1]);
             return;
         }
+        // 只記錄、不吞掉：繼續用不知道壞在哪的狀態執行，可能會存壞資料。
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            Log.Write("未處理的例外", args.ExceptionObject);
+            MessageBox.Show($"DeskHub 遇到問題，必須關閉。\n詳細內容記在：{Log.FilePath}", "DeskHub", MessageBoxButton.OK, MessageBoxImage.Error);
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) => Log.Write("背景工作的例外", args.Exception);
         if (Updater.TryApply(e.Args)) { Shutdown(); return; }
+        if (e.Args is [WaitArg, var pid] && int.TryParse(pid, out var old)) Updater.WaitForExit(old);
         single = new Mutex(true, DataDir.SingleName, out var first);
         if (!first) { Shutdown(); return; }
         // MCP 離線寫檔時會先確認 single 不存在；這裡等它寫完再載入，兩邊才不會互相蓋掉。
-        try { DataDir.Locked(() => true); } catch (TimeoutException) { }
+        try { DataDir.Locked(() => { Backup.FinishRestore(); return true; }); } catch (TimeoutException) { }
         SetCurrentProcessExplicitAppUserModelID("DeskHub.App"); // 工作列改用視窗自己的圖示，不用捷徑的舊快取
         ThemeManager.ApplyCurrent();
         ShowMain();
@@ -56,6 +65,7 @@ public partial class App : Application
         };
         main.Show();
         Reminders.ShowDay = main.ShowDay;
+        Trash.PurgeExpired();
 
         // Past midnight "today" moves on; Google is re-read every 10 minutes.
         var day = DateTime.Today;
@@ -87,6 +97,7 @@ public partial class App : Application
             if (day != DateTime.Today)
             {
                 day = DateTime.Today;
+                Trash.PurgeExpired();
                 main.GoToToday();
             }
             if (GoogleCalendarService.IsConnected && (DateTime.Now - lastGoogleSync).TotalMinutes >= 10)
@@ -95,6 +106,7 @@ public partial class App : Application
                 _ = GoogleCalendarService.SyncAllAsync();
             }
             Reminders.Check();
+            Backup.Daily();
             var nowUtc = DateTime.UtcNow;
             if ((nowUtc - lastInput).TotalSeconds >= 30 && (nowUtc - lastTrim).TotalSeconds >= 60)
             {
@@ -134,6 +146,13 @@ public partial class App : Application
         main.Remember();
         tray?.Dispose();
         Shutdown();
+    }
+
+    // 新的程式會等這個結束才繼續啟動。
+    public void Restart()
+    {
+        using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { WaitArg, Environment.ProcessId.ToString() } });
+        Quit();
     }
 
     async void CaptureScreenshots(string outputDir)
@@ -273,13 +292,263 @@ public partial class App : Application
         return ok && Directory.GetFiles(DataDir.Dir, "settings-test.json.bak-*").Length == 1 && File.ReadAllText(settingsPath).StartsWith('{');
     }
 
+    static bool TrashTest()
+    {
+        var task = new TodoTask { Title = "刪掉的任務", GoogleEventId = "g1" };
+        var note = new NoteItem { Content = "刪掉的筆記" };
+        var pic = Guid.NewGuid().ToString("N") + ".png";
+        File.WriteAllText(Path.Combine(AttachmentStore.Dir, pic), "x");
+        Hub.Tasks.Add(task);
+        Hub.Notes.Add(note);
+        BoardStore.SaveBoard(new BoardData { Id = "p", Name = "上層", Nodes = [new BoardNode { ChildBoardId = "c" }] });
+        BoardStore.SaveBoard(new BoardData { Id = "c", Name = "下層", ParentBoardId = "p", Nodes = [new BoardNode { Kind = "image", MediaPath = pic }] });
+        var ok = Trash.PutTask(task) && Trash.PutNote(note) && Trash.PutNote(new NoteItem { Content = " " });
+        ok &= BoardStore.TrashWithChildren(BoardStore.LoadIndex().First(x => x.Id == "p"));
+        ok &= !Hub.Tasks.Contains(task) && !Hub.Notes.Contains(note) && Hub.PendingGoogleDeletes.Any(x => x.EventId == "g1")
+            && !File.Exists(BoardFiles.BoardPath("p")) && !File.Exists(BoardFiles.BoardPath("c"))
+            && AttachmentStore.FindOrphans().All(f => f.Name != pic);
+
+        // 從檔案重讀，確定三種都存得回來
+        var saved = new JsonStore<List<TrashItem>>(Path.Combine(DataDir.Dir, "trash.json")).Value;
+        ok &= saved.Select(x => x.Kind).SequenceEqual(["任務", "隨手記", "白板"]);
+        foreach (var item in Hub.Trash.ToList()) ok &= Trash.Restore(item);
+        ok &= Hub.Trash.Count == 0 && Hub.Tasks.Contains(task) && task.GoogleEventId == null && Hub.Notes.Contains(note)
+            && BoardStore.LoadBoard("c").Nodes.Count == 1 && BoardStore.LoadIndex().First(x => x.Id == "c").ParentBoardId == "p";
+
+        // 過期的才清掉
+        Hub.Trash.Add(new TrashItem { Note = note, DeletedAt = DateTime.Now.AddDays(-Trash.KeepDays - 1) });
+        Hub.Trash.Add(new TrashItem { Note = note, DeletedAt = DateTime.Now.AddDays(-Trash.KeepDays + 1) });
+        Trash.PurgeExpired();
+        ok &= Hub.Trash.Count == 1;
+
+        // 寫不進檔案：項目留著並說明原因
+        using (File.Open(Path.Combine(DataDir.Dir, "trash.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+            ok &= Trash.Purge([.. Hub.Trash]).Length > 0 && Hub.Trash.Count == 1;
+        return ok && Trash.Purge([.. Hub.Trash]) == "" && Hub.Trash.Count == 0;
+    }
+
+    static bool BackupTest(string dir)
+    {
+        string At(string name) => Path.Combine(dir, name);
+        void Put(string name, string text) { Directory.CreateDirectory(Path.GetDirectoryName(At(name))!); File.WriteAllText(At(name), text); }
+        Put("todo.json", """[{"Title":"備份時"}]""");
+        Put("notes.json", "[]");
+        Put("settings.json", """{"Theme":"ocean","GoogleClientSecret":"s3cret"}""");
+        Put("boards/index.json", """[{"Id":"b1","Name":"甲"}]""");
+        Put("boards/b1.json", """{"Id":"b1","Name":"甲"}""");
+        Put("attachments/a.png", "pic");
+        Put("google_auth.dat", "token");
+        var zip = At("out.zip");
+        Backup.Pack(zip, Backup.ReadTexts(dir), Backup.AttachmentFiles(dir));
+        using (var made = System.IO.Compression.ZipFile.OpenRead(zip))
+        {
+            var names = made.Entries.Select(x => x.FullName).ToList();
+            using var reader = new StreamReader(made.GetEntry("settings.json")!.Open());
+            if (names.Contains("google_auth.dat") || !names.Contains("attachments/a.png") || reader.ReadToEnd().Contains("s3cret")) return false;
+        }
+
+        // 備份之後的修改：還原後要消失，但留在「還原前」備份裡
+        Put("todo.json", """[{"Title":"之後"}]""");
+        Put("boards/b2.json", """{"Id":"b2"}""");
+        Backup.Stage(zip, dir);
+        var ok = File.ReadAllText(At("todo.json")).Contains("之後");
+        Backup.Apply(dir);
+        ok &= File.ReadAllText(At("todo.json")).Contains("備份時") && !File.Exists(At("boards/b2.json")) && File.Exists(At("boards/b1.json"))
+            && Settings.Load(At("settings.json")) is { Theme: "ocean", GoogleClientSecret: "s3cret" }
+            && File.ReadAllText(At("google_auth.dat")) == "token" && !Directory.Exists(At("restore"))
+            && Directory.GetFiles(At("backups"), "還原前-*.zip").Length == 1;
+
+        // 壞掉的主題檔略過，現有的不會被蓋掉
+        Put("themes/mine.json", """{"name":"現有"}""");
+        Backup.Pack(zip, [("todo.json", "[]"), ("notes.json", "[]"), ("themes/mine.json", "{ broken"), ("themes/good.json", """{"name":"好的"}""")], []);
+        ok &= Backup.Stage(zip, dir).SequenceEqual(["mine.json"]);
+        Backup.Apply(dir);
+        ok &= File.ReadAllText(At("themes/mine.json")).Contains("現有") && File.Exists(At("themes/good.json"));
+        Put("todo.json", """[{"Title":"備份時"}]""");
+
+        // 壞檔、別的壓縮檔、想寫到資料夾外面的，都要擋下而且不留下東西
+        foreach (var texts in new List<(string, string)>[]
+        {
+            [("todo.json", "[]")],
+            [("todo.json", "{ broken"), ("notes.json", "[]")],
+            [("todo.json", "[]"), ("notes.json", "[]"), ("../evil.json", "x")],
+            [("todo.json", "[]"), ("notes.json", "[]"), ("attachments/../../evil.txt", "x")],
+            [("todo.json", "[]"), ("notes.json", "[]"), ("google_auth.dat", "x")],
+        })
+        {
+            Backup.Pack(zip, texts, []);
+            try { Backup.Stage(zip, dir); ok = false; }
+            catch (InvalidDataException) { }
+        }
+        ok &= !Directory.Exists(At("restore")) && !Directory.Exists(At("restore.tmp")) && File.ReadAllText(At("todo.json")).Contains("備份時");
+
+        for (var i = 1; i <= 9; i++) Put($"backups/自動備份-2026010{i}.zip", "");
+        Backup.Prune(At("backups"));
+        ok &= Directory.GetFiles(At("backups"), "自動備份-*.zip").Length == 7 && File.Exists(At("backups/自動備份-20260109.zip"));
+
+        // 日誌換檔後最多三份
+        for (var i = 0; i < 5; i++) Log.Write(At("logs/deskhub.log"), "測試", new IOException($"第 {i} 次"), 1);
+        return ok && Directory.GetFiles(At("logs")).Length == 3 && File.ReadAllText(At("logs/deskhub.log")).Contains("第 4 次");
+    }
+
+    static bool RepeatTest()
+    {
+        var today = DateTime.Today;
+        TodoTask Make(string repeat, DateTime? due)
+        {
+            var task = new TodoTask { DueDate = due, Steps = [new Step { Done = true }] };
+            task.SetRepeat(repeat);
+            return task;
+        }
+        // 完成後排到下一次；同一天再按不會多跳，按錯可以還原
+        var daily = Make("daily", today.AddDays(-3));
+        var ok = daily.IsRoutineToday && !daily.RepeatedToday;
+        daily.SetColumn(2);
+        daily.SetColumn(2);
+        ok &= daily is { Column: 0, IsRoutineToday: true, RepeatedToday: true, RepeatCount: 1 } && daily.DueDate == today.AddDays(1) && !daily.Steps[0].Done;
+        daily.UndoRepeat();
+        ok &= daily.DueDate == today.AddDays(-3) && daily is { RepeatedToday: false, RepeatCount: 0, IsRoutineToday: true };
+        ok &= Make("daily", null).DueDate == today && !Make("weekly", today.AddDays(1)).IsRoutineToday;
+
+        // 每週維持星期幾，每月維持幾號
+        ok &= Repeats.Next("weekly", new(2026, 12, 7), new(2026, 12, 23), 1, 7) == new DateTime(2026, 12, 28);
+        ok &= Repeats.Next("monthly", new(2027, 1, 31), new(2027, 1, 31), 1, 31) == new DateTime(2027, 2, 28)
+            && Repeats.Next("monthly", new(2027, 2, 28), new(2027, 2, 28), 2, 31) == new DateTime(2027, 3, 31);
+
+        // 遺忘曲線：1、2、4、7、15、30 天後，複習完就真的完成
+        var review = Make(Repeats.Review, today);
+        var gaps = new List<int>();
+        while (!review.IsDone && gaps.Count < 10)
+        {
+            if (review.RepeatedAt != null) review.RepeatedAt = today.AddDays(-1);
+            review.SetColumn(2);
+            if (!review.IsDone) gaps.Add((review.DueDate!.Value - today).Days);
+        }
+        ok &= gaps.SequenceEqual([1, 2, 4, 7, 15, 30]) && review.CompletedAt != null;
+        review.UndoRepeat();
+        ok &= review is { IsDone: false, RepeatCount: 6 };
+
+        ok &= QuickEntry.Parse("背單字 ~遺忘曲線").ToTask() is { Title: "背單字", Repeat: Repeats.Review, InBacklog: false } word && word.DueDate == today
+            && QuickEntry.Parse("倒垃圾 ~每周三").ToTask() is { Repeat: "weekly", DueDate.DayOfWeek: DayOfWeek.Wednesday }
+            && QuickEntry.Parse("約 3~5 人 ~").Title == "約 3~5 人 ~";
+        ok &= QuickEntry.Lines("- 買票\r\n\r\n2. 訂房 !明天\n- [x] 換錢\n2026 計畫").SequenceEqual(["買票", "訂房 !明天", "換錢", "2026 計畫"])
+            && QuickEntry.LineTask("訂房 !明天") is { Title: "訂房" } room && room.DueDate == today.AddDays(1)
+            && QuickEntry.LineTask("開會 @15:00").Title == "開會 @15:00";
+        return ok;
+    }
+
+    static bool IntakeTest(string dir)
+    {
+        var file = Path.Combine(dir, "note.txt");
+        File.WriteAllText(file, "x");
+        var ok = Intake.Read(new DataObject(DataFormats.FileDrop, new[] { file })) is [{ Title: "note.txt" } fromFile] && fromFile.Content == file && Intake.Target(file) == file
+            && Intake.Read(new DataObject(DataFormats.UnicodeText, " https://a.example/x ")) is [{ Title: "a.example", Content: "https://a.example/x" }]
+            && Intake.Read(new DataObject(DataFormats.UnicodeText, " ")).Count == 0
+            && Intake.Target("看 https://a.example/x 這篇") == "https://a.example/x" && Intake.Target(@"\\host\share\a.txt") == null && Intake.Target("沒有連結") == null;
+
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var big5 = System.Text.Encoding.GetEncoding("big5").GetBytes("<html><meta http-equiv='Content-Type' content='text/html; charset=big5'><title>\n 台灣 &amp; 新聞 </title>");
+        ok &= Intake.ParseTitle(big5, null) == "台灣 & 新聞" && Intake.ParseTitle("<TITLE lang=zh>標題</TITLE>"u8, "utf-8") == "標題" && Intake.ParseTitle("<p>無"u8, null) == null;
+
+        var ev = new GoogleEvent { Title = "週會", Start = DateTime.Today.AddDays(2).AddHours(9), End = DateTime.Today.AddDays(2).AddHours(10), Location = "三樓" };
+        ev.MeetingUrl = EventActions.FindMeeting("加入：<a href=\"https://us02web.zoom.us/j/1?pwd=a&amp;b=2\">連結</a>");
+        ok &= ev.MeetingUrl == "https://us02web.zoom.us/j/1?pwd=a&b=2" && EventActions.FindMeeting("https://zoom.us.evil.example/j") == ""
+            && EventActions.Prepare(ev) is { Title: "準備：週會" } prep && prep.DueDate == ev.Start.Date && prep.Note.Contains("三樓");
+
+        var steps = new Stack<string>(["1", "2", "3", "4"]);
+        CanvasBoardView.DropOldest(steps, 2);
+        ok &= steps.SequenceEqual(["4", "3"]);
+        const string path = @"C:\我的 工具\DeskHub.Mcp.exe";
+        return ok && (string?)System.Text.Json.Nodes.JsonNode.Parse(SettingsWindow.McpSnippet("json", path))!["mcpServers"]!["deskhub"]!["command"] == path;
+    }
+
+    // 假的 Google 日曆：記得行程、可以改日期，換憑證一律回 invalid_grant。
+    sealed class FakeGoogle : System.Net.Http.HttpMessageHandler
+    {
+        public string Start = "";
+        public string LastPatch = "";
+        public bool Revoked;
+        public bool Missing;
+        public string Status = "confirmed";
+
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage req, CancellationToken ct)
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            System.Net.Http.HttpResponseMessage Reply(string json, int code = 200) => new((System.Net.HttpStatusCode)code) { Content = new System.Net.Http.StringContent(json) };
+            if (url.Contains("oauth2")) return Reply("""{"error":"invalid_grant"}""", 400);
+            if (Revoked) return Reply("{}", 401);
+            if (url.Contains("calendarList")) return Reply("""{"items":[{"id":"cal","summary":"主","primary":true,"accessRole":"owner"}]}""");
+            if (req.Method == System.Net.Http.HttpMethod.Post || req.Method == System.Net.Http.HttpMethod.Patch)
+            {
+                if (Missing && req.Method == System.Net.Http.HttpMethod.Patch) return Reply("{}", 404);
+                if (req.Method == System.Net.Http.HttpMethod.Post) (Missing, Status) = (false, "confirmed");
+                LastPatch = await req.Content!.ReadAsStringAsync(ct);
+                if (System.Text.Json.Nodes.JsonNode.Parse(LastPatch)!["start"] is { } start) Start = start.ToJsonString();
+                return Reply("""{"id":"e1"}""");
+            }
+            if (url.EndsWith("/events/e1")) return Missing ? Reply("{}", 404) : Reply($$"""{"id":"e1","status":"{{Status}}","start":{{Start}}}""");
+            var second = url.Contains("pageToken=p2");
+            var items = string.Join(",", Enumerable.Range(second ? 250 : 0, second ? 5 : 250).Select(i => $$"""{"id":"x{{i}}","summary":"s","start":{"date":"2026-12-25"},"end":{"date":"2026-12-26"} }"""));
+            return Reply("{\"items\":[" + items + "]" + (second ? "}" : ",\"nextPageToken\":\"p2\"}"));
+        }
+    }
+
+    static bool GoogleTest()
+    {
+        static T Wait<T>(Task<T> work)
+        {
+            var frame = new DispatcherFrame();
+            work.ContinueWith(_ => frame.Continue = false);
+            Dispatcher.PushFrame(frame);
+            return work.Result;
+        }
+        var google = new FakeGoogle();
+        GoogleCalendarService.UseForTest(google);
+        Hub.Tasks.Clear();
+        Hub.PendingGoogleDeletes.Clear();
+        var day = new DateTime(2026, 12, 20);
+        var task = new TodoTask { Title = "同步", DueDate = day };
+        Hub.Tasks.Add(task);
+        bool Sync() => Wait(GoogleCalendarService.SyncTasksOnlyAsync());
+
+        var ok = Sync() && task.GoogleEventId == "e1" && google.Start.Contains("2026-12-20");
+        // Google 改了日期和時段：帶回任務，而且不蓋掉時段
+        google.Start = """{"dateTime":"2026-12-22T15:00:00+08:00"}""";
+        ok &= Sync() && task.DueDate == new DateTimeOffset(2026, 12, 22, 15, 0, 0, TimeSpan.FromHours(8)).LocalDateTime.Date && !google.LastPatch.Contains("start");
+        // 這邊改：送過去；兩邊都改：以這邊為準
+        task.DueDate = day.AddDays(5);
+        ok &= Sync() && google.Start.Contains("2026-12-25") && google.Start.Contains("\"dateTime\":null");
+        google.Start = """{"date":"2026-12-30"}""";
+        task.DueDate = day.AddDays(6);
+        ok &= Sync() && task.DueDate == day.AddDays(6) && google.Start.Contains("2026-12-26");
+
+        // 找不到行程（例如換了帳號）或這邊也改過日期：重建；單純在 Google 刪除：任務進回收桶，還原後會重新同步
+        google.Missing = true;
+        ok &= Sync() && !google.Missing && Hub.Tasks.Contains(task);
+        google.Status = "cancelled";
+        task.DueDate = day.AddDays(7);
+        ok &= Sync() && google.Status == "confirmed" && google.Start.Contains("2026-12-27") && Hub.Tasks.Contains(task);
+        google.Status = "cancelled";
+        ok &= Sync() && google.Status == "cancelled" && !Hub.Tasks.Contains(task) && Hub.Trash is [var gone] && gone.Task == task;
+        ok &= Trash.Restore(Hub.Trash[0]) && Sync() && google.Status == "confirmed" && Hub.Tasks.Contains(task);
+
+        ok &= Wait(GoogleCalendarService.SyncAllAsync()) && Hub.GoogleEvents.Count == 255 && !GoogleCalendarService.NeedsReconnect;
+        // 授權被撤銷：第一次同步失敗，下一次換不到憑證就要求重新連結
+        Settings.Current.GoogleClientId = "id";
+        google.Revoked = true;
+        ok &= !Sync() && !Sync() && GoogleCalendarService.NeedsReconnect;
+        GoogleCalendarService.Disconnect();
+        return ok && !GoogleCalendarService.NeedsReconnect;
+    }
+
     static bool SelfTest()
     {
         var dir = Directory.CreateTempSubdirectory("deskhub");
         Environment.SetEnvironmentVariable("DESKHUB_DATA_DIR", dir.CreateSubdirectory("data").FullName); // 要在第一次用到 DataDir 之前
         try
         {
-            var safeOk = DataSafetyTest();
+            var safeOk = DataSafetyTest() && TrashTest() && BackupTest(dir.CreateSubdirectory("backup").FullName)
+                && RepeatTest() && IntakeTest(dir.FullName) && GoogleTest();
 
             var path = Path.Combine(dir.FullName, "todo.json");
             var store = new JsonStore<List<TodoTask>>(path);

@@ -175,13 +175,34 @@ static class BoardStore
         return copy;
     }
 
-    public static void DeleteWithChildren(string id)
+    // 連子白板一起移到回收桶。有任何一塊讀不到就不刪，回傳 false。
+    public static bool TrashWithChildren(BoardIndexEntry entry)
     {
-        var ids = new List<string> { id };
-        for (var i = 0; i < ids.Count; i++)
-            foreach (var child in LoadBoard(ids[i]).Nodes.Select(n => n.ChildBoardId))
-                if (!string.IsNullOrEmpty(child) && !ids.Contains(child)) ids.Add(child);
-        foreach (var each in ids) DeleteBoard(each);
+        var boards = new List<BoardData> { LoadBoard(entry.Id, entry.Name) };
+        for (var i = 0; i < boards.Count; i++)
+            foreach (var child in boards[i].Nodes.Select(n => n.ChildBoardId))
+                if (!string.IsNullOrEmpty(child) && boards.All(b => b.Id != child)) boards.Add(LoadBoard(child));
+        if (boards.Any(b => b.Unread) || !Trash.Put(new TrashItem { Boards = boards, Shelved = entry.Shelved })) return false;
+        foreach (var each in boards) DeleteBoard(each.Id);
+        return true;
+    }
+
+    public static bool Restore(List<BoardData> boards, bool shelved)
+    {
+        if (TryLoadIndex() is not { } index) return false;
+        try
+        {
+            foreach (var board in boards)
+            {
+                if (!File.Exists(BoardFiles.BoardPath(board.Id))) BoardFiles.WriteBoard(board);
+                if (index.All(x => x.Id != board.Id))
+                    index.Add(new BoardIndexEntry { Id = board.Id, Name = board.Name, ParentBoardId = board.ParentBoardId, Shelved = shelved && board == boards[0], UpdatedAt = board.UpdatedAt });
+            }
+            BoardFiles.SaveIndex(index);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        WorkspaceWindow.BoardListChanged();
+        return true;
     }
 
     public static BoardData EnsureDefaultBoard()
@@ -244,12 +265,12 @@ static class AttachmentStore
         return (fileName, Path.GetFileName(sourcePath));
     }
 
-    // 沒有任何白板或任務提到的附件。附件用 GUID 命名，直接在原始文字裡找，損壞後改名保留的檔案也算數。
+    // 沒有任何白板、任務或回收桶提到的附件。附件用 GUID 命名，直接在原始文字裡找，損壞後改名保留的檔案也算數。
     // 任何一個檔案讀不到就拋例外，不能當成沒有引用。
     public static List<FileInfo> FindOrphans()
     {
         if (!Directory.Exists(Dir)) return [];
-        var sources = Directory.GetFiles(Settings.Dir, "todo.json*").ToList();
+        var sources = Directory.GetFiles(Settings.Dir, "todo.json*").Concat(Directory.GetFiles(Settings.Dir, "trash.json*")).ToList(); // 回收桶裡的白板還可能還原
         if (Directory.Exists(BoardFiles.BoardsDir)) sources.AddRange(Directory.GetFiles(BoardFiles.BoardsDir));
         var texts = sources.Select(AtomicFile.Read).Concat(Hub.Tasks.SelectMany(t => t.Attachments)).ToList();
         return new DirectoryInfo(Dir).GetFiles()

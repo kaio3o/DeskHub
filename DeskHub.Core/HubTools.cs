@@ -77,6 +77,7 @@ static class HubTools
             ["title"] = note.Title,
             ["content"] = note.Content,
             ["pinned"] = note.Pinned,
+            ["archived"] = note.Archived,
             ["colorTag"] = note.ColorTag,
             ["createdAt"] = Iso(note.CreatedAt),
         };
@@ -92,7 +93,8 @@ static class HubTools
     static JsonObject ListNotes(IHubData data, JsonObject args)
     {
         var (query, pinned, color) = ((string?)args["query"], (bool?)args["pinned"], (string?)args["colorTag"]);
-        return Page("notes", data.Notes.Where(n => (Has(n.Title, query) || Has(n.Content, query))
+        var archived = (bool?)args["includeArchived"] == true;
+        return Page("notes", data.Notes.Where(n => (archived || !n.Archived) && (Has(n.Title, query) || Has(n.Content, query))
             && (pinned == null || n.Pinned == pinned) && (color == null || n.ColorTag == color)).ToList(), args, NoteView);
     }
 
@@ -154,6 +156,7 @@ static class HubTools
             ["note"] = task.Note,
             ["steps"] = new JsonArray([.. task.Steps.Select(s => new JsonObject { ["name"] = s.Name, ["done"] = s.Done })]),
             ["colorTag"] = task.ColorTag,
+            ["repeat"] = task.Repeat,
         };
         view["revision"] = RevisionOf(view);
         return view;
@@ -182,6 +185,7 @@ static class HubTools
         task.ColorTag = (string?)args["colorTag"] ?? task.ColorTag;
         if (args.ContainsKey("dueDate")) task.DueDate = due;
         if (args["steps"] is JsonArray steps) task.Steps = [.. steps.Select(s => new Step { Name = (string)s!["name"]!, Done = (bool)s["done"]! })];
+        if ((string?)args["repeat"] is { } repeat) task.SetRepeat(repeat);
         // 和看板的移動一致：進欄位就離開待辦池，回待辦池就回到待處理
         var (column, backlog) = ((int?)args["column"], (bool?)args["inBacklog"]);
         if (column != null || backlog != null)
