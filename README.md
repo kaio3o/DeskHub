@@ -261,7 +261,6 @@ dotnet publish DeskHub.Mcp -c Release -r win-x64 --self-contained true -p:Publis
 
 - **Google Tasks**：在手機的 Google Tasks 記下待辦就會帶進來，日期也會保留。先到 Google Cloud 專案啟用 Google Tasks API，再到設定勾選，會開瀏覽器重新授權一次。
 - **GitHub**：帶入所有 repo 裡指派給你、還沒關閉的 issue，不含 PR。要先安裝 [GitHub CLI](https://cli.github.com/) 並執行 `gh auth login`，DeskHub 不會保存 GitHub 的登入資料。
-- **Notion、Gmail**：不直接串接。請 AI 讀取後「放進 DeskHub 收件匣，附上來源網址」，重複的會自動略過。
 
 ### 瀏覽器書籤按鈕
 
@@ -368,7 +367,7 @@ codex mcp add deskhub -- "C:\你的資料夾\DeskHub\DeskHub.Mcp.exe"
 - DeskHub 開著時會即時更新畫面；沒開時直接讀寫資料檔。DeskHub 開著卻連不上時只回錯誤，不會改檔案。
 - 正在打字、拖曳或開著對話框時，AI 的修改會等最多 5 秒，還沒空就請它稍後再試。
 - AI 的修改和刪除可以從系統匣或設定的「復原 AI 操作」復原，也可以直接請 AI 復原。內容在那之後又被改過時，AI 不能蓋掉，要由你在 DeskHub 確認。
-- 請 AI 從 Notion、Gmail 等處帶資料時，可以要求「放進收件匣」；帶上來源網址或 ID 就不會重複新增。
+- 請 AI 帶入外部資料時，可以要求「放進收件匣」；帶上來源網址或 ID 就不會重複新增。
 - AI 刪除的任務和隨手記會進回收桶；行程只能讀。不能刪除整塊白板，也碰不到附件、Google 登入資料和主題以外的設定。開啟了 Google 任務同步時，AI 改的任務也會同步過去。
 - 設環境變數 `DESKHUB_MCP_LOG=debug` 可以在 stderr 看到每次呼叫的模式與耗時。
 
