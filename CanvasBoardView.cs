@@ -89,7 +89,8 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         var emptyTip = new TextBlock { Text = "從下方新增任務或文字，也可以按 Ctrl+V 貼上圖片、連結，或直接把檔案拖進來。", FontSize = 13 };
         emptyTip.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         emptyHint.Children.Add(emptyTip);
-        Content = new Grid { Children = { viewport, emptyHint, backlogDrawer, BuildMap(), BuildTopBar(), statusPill, BuildSelectionBar(), BuildDock() } };
+        static Viewbox Shrink(UIElement bar) => new() { StretchDirection = StretchDirection.DownOnly, VerticalAlignment = VerticalAlignment.Bottom, Child = bar }; // 畫布變窄時縮小，不切掉按鈕
+        Content = WithOutline(new Grid { Children = { viewport, emptyHint, backlogDrawer, BuildMap(), BuildTopBar(), statusPill, Shrink(BuildSelectionBar()), Shrink(BuildDock()) } });
 
         WireViewportEvents();
         board = BoardStore.EnsureDefaultBoard();
@@ -150,6 +151,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(backlogButton = Ui.Btn("待辦", "\uEA37", ToggleBacklog, "WsGhost", "從待辦清單挑任務放上白板"));
+        row.Children.Add(outlineButton = Ui.Btn("大綱", "\uE8FD", ToggleOutline, "WsGhost", "用文字寫架構，圖會跟著更新"));
         row.Children.Add(Ui.Separator());
         row.Children.Add(Ui.Btn("任務", "\uE710", () => CreateNodeAtCenter("task", "新待處理任務"), "WsPrimary", "新增任務節點"));
         var text = Ui.Btn("文字", "\uE8D2", () => CreateNodeAtCenter("text", "設計備忘"), "WsGhost", "新增文字節點");
@@ -291,6 +293,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     public void FlushSave()
     {
+        ApplyOutline();
         SaveViewportIntoBoard();
         BoardStore.SaveBoard(board);
     }

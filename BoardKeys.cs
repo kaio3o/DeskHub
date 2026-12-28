@@ -126,7 +126,9 @@ sealed partial class CanvasBoardView
             redo.Clear();
             saved = now;
         }
+        outlineTyping = false;
         BoardStore.SaveBoard(board);
+        RefreshOutline();
     }
 
     internal static void DropOldest(Stack<string> steps, int limit)

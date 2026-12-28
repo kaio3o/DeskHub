@@ -33,6 +33,7 @@ sealed partial class CanvasBoardView
         emptyHint.Visibility = board.Nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (backlogDrawer.Visibility == Visibility.Visible) RenderBacklogDrawer();
         RefreshMap();
+        RefreshOutline();
     }
 
     void AddNodeVisual(BoardNode node)
@@ -86,21 +87,27 @@ sealed partial class CanvasBoardView
             path.Cursor = Cursors.Hand;
             path.ToolTip = "按右鍵可以調整樣式、插入節點、反轉或斷開";
 
-            var menu = Ui.Menu();
-            menu.Item("在中間插入任務", "\uE710", () => InsertOnEdge(edge, p1 + (p2 - p1) / 2));
-            menu.Item("反轉方向", "\uE8AB", () => ReverseEdge(edge));
-            menu.Item("編輯標籤", "\uE8AC", () => EditEdgeLabel(edge));
-            menu.Items.Add(new Separator());
-            AddEdgeStyleMenu(menu, edge);
-            menu.Items.Add(new Separator());
-            menu.Item("斷開連線", "\uE8CD", () =>
+            // 按右鍵才建選單：每次重畫都替每條線建好，線一多就會卡
+            path.MouseRightButtonUp += (_, e) =>
             {
-                board.Edges.Remove(edge);
-                SaveBoard();
-                RenderEdges();
-                SetStatus("已斷開連線，節點與任務都還在。");
-            });
-            path.ContextMenu = menu;
+                var menu = Ui.Menu();
+                menu.Item("在中間插入任務", "\uE710", () => InsertOnEdge(edge, p1 + (p2 - p1) / 2));
+                menu.Item("反轉方向", "\uE8AB", () => ReverseEdge(edge));
+                menu.Item("編輯標籤", "\uE8AC", () => EditEdgeLabel(edge));
+                menu.Items.Add(new Separator());
+                AddEdgeStyleMenu(menu, edge);
+                menu.Items.Add(new Separator());
+                menu.Item("斷開連線", "\uE8CD", () =>
+                {
+                    board.Edges.Remove(edge);
+                    SaveBoard();
+                    RenderEdges();
+                    SetStatus("已斷開連線，節點與任務都還在。");
+                });
+                menu.PlacementTarget = path;
+                menu.IsOpen = true;
+                e.Handled = true;
+            };
 
             edgeLayer.Children.Add(path);
 

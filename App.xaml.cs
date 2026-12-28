@@ -790,6 +790,58 @@ public partial class App : Application
         ok &= File.ReadAllText(file) == "甲\n甲 -> 戊";
         BoardText.Unlink(id);
 
+        // 白板旁的大綱：打字更新圖、圖改了更新文字、寫錯不動圖，連續打字只算一步復原
+        static string Key(string text, Func<string, int, int, (int Start, int Length, string Text)> edit) // | 是游標，兩個 | 是選取範圍
+        {
+            var (start, end) = (text.IndexOf('|'), text.LastIndexOf('|'));
+            var plain = text.Replace("|", "");
+            var change = edit(plain, start, start == end ? 0 : end - start - 1);
+            return plain.Remove(change.Start, change.Length).Insert(change.Start, change.Text).Replace("\r\n", "\n");
+        }
+        ok &= Key("- 甲|", OutlineKeys.Enter) == "- 甲\n- " && Key("  - [x] 甲|", OutlineKeys.Enter) == "  - [x] 甲\n  - [ ] " && Key("- 甲\n  - |", OutlineKeys.Enter) == "- 甲\n- "
+            && Key("- 甲\n- |", OutlineKeys.Enter) == "- 甲\n" && Key("# 名|", OutlineKeys.Enter) == "# 名\n" && Key("|- 甲", OutlineKeys.Enter) == "\n- 甲";
+        ok &= Key("- 甲\n- 乙|", (t, s, l) => OutlineKeys.Indent(t, s, l, false)) == "- 甲\n  - 乙" && Key("|- 甲\n- 乙\n|- 丙", (t, s, l) => OutlineKeys.Indent(t, s, l, false)) == "  - 甲\n  - 乙\n- 丙"
+            && Key("|  - 甲\n\t- 乙\n- 丙|", (t, s, l) => OutlineKeys.Indent(t, s, l, true)) == "- 甲\n- 乙\n- 丙";
+        ok &= OutlineKeys.Ready("- 甲\r\n  - \r\n- [ ] \r\n乙") == "- 甲\r\n\r\n\r\n乙" && OutlineKeys.Follow("甲\n乙", "新\n甲\n乙", 3) == 5 && OutlineKeys.Follow("甲\n乙", "甲\n乙\n丙", 1) == 1 && OutlineKeys.Follow("甲乙丙", "甲丙", 2) == 1;
+
+        var view = WorkspaceWindow.BoardViewForTest!;
+        List<string> Titles() => BoardStore.LoadBoard(id).Nodes.Select(n => n.Title).Order().ToList();
+        var opened = view.TypeOutline(null);
+        ok &= opened.StartsWith("# 新名稱\r\n") && !opened.Contains("<!--") && opened.Contains("  - 丙改");
+        var start = Titles();
+        view.TypeOutline("- 戊\r\n  - 己\r\n  - ");
+        ok &= Titles().SequenceEqual(new[] { "己", "戊" }.Order()) && view.TypeOutline(null) == "- 戊\r\n  - 己\r\n  - "; // 打字的內容不會被重排
+        view.TypeOutline("- 戊\r\n  - 己\r\n  - 庚");
+        view.TypeOutline("- 戊\r\n  - 己\r\n甲 ->");
+        ok &= view.OutlineProblem?.StartsWith("第 3 行") == true && Titles().Count == 3;
+        view.TypeOutline("- 戊\r\n  - 己\r\n  - 庚\r\n- 辛");
+        ok &= view.OutlineProblem == null && Titles().Count == 4;
+        foreach (var next in new[] { "## 區\n- 戊\n  - 己\n- 辛\n\n- 壬", "- 戊\n  - [x] 己\n- 辛二\n\n## 區\n- 壬\n\n戊 -> 壬 : 線", "- 戊\n  - 己\n  - 庚\n- 辛" })
+        {
+            view.TypeOutline(next);
+            ok &= view.OutlineProblem == null && view.DrawnInFull();
+        }
+        view.UndoBoard();
+        ok &= Titles().SequenceEqual(start) && view.TypeOutline(null).Contains("  - 丙改");
+        var outside = BoardStore.LoadBoard(id);
+        outside.Nodes.Add(new() { Kind = "text", Title = "外面加的" });
+        WorkspaceWindow.SaveBoard(outside);
+        ok &= view.TypeOutline(null).Contains("- 外面加的");
+
+        // 從 VS Code 的記錄挑資料夾：最近用的在前，同名的優先，不存在、整個磁碟和壞掉的記錄略過
+        var storage = Path.Combine(dir, "storage");
+        var (one, two) = (Directory.CreateDirectory(Path.Combine(dir, "專案 一")).FullName, Directory.CreateDirectory(Path.Combine(dir, "b#2")).FullName);
+        var records = new[] { one, two, Path.Combine(dir, "沒有"), Path.GetPathRoot(dir)! }.Select(p => $"{{\"folder\":\"file:///{Uri.EscapeDataString(p.Replace('\\', '/')).Replace("%2F", "/")}\"}}").Append("{壞掉").ToList();
+        for (var i = 0; i < records.Count; i++)
+        {
+            var record = Directory.CreateDirectory(Path.Combine(storage, $"{i}")).FullName;
+            File.WriteAllText(Path.Combine(record, "workspace.json"), records[i]);
+            File.WriteAllText(Path.Combine(record, "state.vscdb"), "");
+            File.SetLastWriteTimeUtc(Path.Combine(record, "state.vscdb"), DateTime.UtcNow.AddDays(i));
+        }
+        ok &= BoardText.Folders("別的", storage) is [var newest, var older, var own] && (newest, older) == (two, one) && Path.GetFileName(own) == "DeskHub"
+            && BoardText.Folders("專案 一", storage)[0] == one && BoardText.Folders("", Path.Combine(dir, "沒有")).Count == 1;
+
         // 小地圖：放開前畫面就要跟著移動
         ok &= WorkspaceWindow.MapMoves(new Point(1234, -567));
         ok &= WorkspaceWindow.PageFillsWhilePulling();

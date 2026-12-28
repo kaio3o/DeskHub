@@ -91,6 +91,8 @@ public partial class WorkspaceWindow : Window
     }
 
     internal static void BoardListChanged() => instance?.boardView?.RenderBoardTabs();
+    internal static CanvasBoardView? BoardViewForTest => instance?.boardView;
+
     internal static bool MapMoves(Point to) // 自我測試用
     {
         if (instance?.boardView is not { } view) return false;

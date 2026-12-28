@@ -26,6 +26,8 @@ static partial class BoardOutline
 
     #region 白板 → 文字
 
+    public static string WithoutHelp(string text) => text.Replace(Help + "\n", "");
+
     static string TitleOf(BoardNode n, List<TodoTask> tasks) => tasks.Find(t => t.Id == n.LinkedTaskId)?.Title ?? n.Title;
 
     static bool Writable(string s) => s.Length > 0 && s == s.Trim() && s.IndexOfAny(['\r', '\n']) < 0 && !s.Contains("->") && !s.StartsWith("<!--")
@@ -176,7 +178,7 @@ static partial class BoardOutline
         var (doc, problem) = Parse(text);
         if (doc == null) return problem;
         var was = new View(board, tasks);
-        if (doc.Rows.Count == 0 && was.Titles.Count > 0) return "文字檔是空的。"; // 編輯器存檔時可能先清空再寫入
+        if (doc.Rows.Count == 0 && was.Titles.Count > 0) return "內容是空的。"; // 編輯器存檔時可能先清空再寫入
         var auto = IsAuto(board, tasks, was);
         var home = board.Nodes.ToDictionary(n => n, n => n.GroupId);
 
@@ -379,6 +381,41 @@ static class BoardText
         Settings.Current.Save();
         Watch(board.Id);
         return path;
+    }
+
+    // 可以直接挑的資料夾：和白板同名的排最前面，再來是其他白板用過的、VS Code 最近開過的，最後是文件裡的 DeskHub。
+    public static List<string> Folders(string boardName, string? codeStorage = null)
+    {
+        codeStorage ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Code\User\workspaceStorage");
+        var own = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DeskHub");
+        return Settings.Current.BoardTexts.Values.Select(p => Path.GetDirectoryName(p)!).Concat(CodeFolders(codeStorage))
+            .Where(p => Path.GetFileName(p).Length > 0 && Directory.Exists(p)) // 整個磁碟不算專案
+            .Distinct(StringComparer.OrdinalIgnoreCase).Where(p => !p.Equals(own, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(p => Path.GetFileName(p).Equals(boardName.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Take(5).Append(own).ToList();
+    }
+
+    // VS Code 每開一個資料夾就留一份 workspace.json：{"folder":"file:///e%3A/專案"}
+    static List<string> CodeFolders(string storage)
+    {
+        var found = new List<string>();
+        try
+        {
+            if (!Directory.Exists(storage)) return found;
+            // 狀態檔在使用時才會更新，拿來排先後
+            foreach (var dir in new DirectoryInfo(storage).GetDirectories().OrderByDescending(d => File.GetLastWriteTimeUtc(Path.Combine(d.FullName, "state.vscdb"))))
+            {
+                try
+                {
+                    using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir.FullName, "workspace.json")));
+                    if (json.RootElement.TryGetProperty("folder", out var folder) && folder.GetString() is { } uri && uri.StartsWith("file:///"))
+                        found.Add(Path.GetFullPath(Uri.UnescapeDataString(uri["file:///".Length..])));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return found;
     }
 
     public static void Unlink(string boardId)

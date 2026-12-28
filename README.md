@@ -48,6 +48,7 @@
 - **整理待辦池**：找出放太久的任務，決定保留、排進看板或刪除。
 
 **白板**
+- **大綱**：在白板旁邊直接寫縮排文字，圖邊打邊更新；在圖上改，文字也會跟著變。
 - **用 VS Code 編輯白板**：在白板按右鍵直接打開專案資料夾，文字檔和白板互相更新。
 - **匯出與匯入**：匯出成 PNG、Markdown、Mermaid 或 JSON，JSON 可以再匯入成新白板。
 - **小地圖與顯示整塊**：右下角小地圖可以點或拖曳，`Ctrl+9` 顯示整塊白板。
@@ -226,10 +227,19 @@ dotnet publish DeskHub.Mcp -c Release -r win-x64 --self-contained true -p:Publis
 
 **整理待辦池**：看板上方、每週回顧和白板的待辦清單都能打開，列出放了 14、30 或 60 天以上的任務。這一版之前建立的任務沒有建立時間，會從更新後開始算。
 
+### 用大綱寫白板
+
+1. 按白板操作列的「大綱」，左邊會出現文字區，已經寫好這塊白板現有的內容。
+2. 直接打字，停下約半秒後圖就更新；切換畫布或按 `Esc` 也會立刻更新。
+
+- `Tab` 縮排、`Shift+Tab` 往外退，可以一次選好幾行。`Enter` 自動接下一個項目，空的項目再按一次就往外退。
+- 在文字區按 `Ctrl+Z` 是復原打字；點一下畫布再按，就把剛才那段打字造成的修改一次復原。
+- 寫法和下面的 VS Code 相同，兩邊可以一起用。寫法、會保留的內容和待辦的規則也一樣。
+
 ### 用 VS Code 編輯白板
 
 1. 在白板空白處或分頁上按右鍵，選「用 VS Code 開啟」。
-2. 第一次會問專案資料夾。DeskHub 在裡面放一份 `白板名稱.md`（不會蓋掉同名的檔案），再用 VS Code 打開整個資料夾和這個檔案。之後按同一個選項就直接打開；子白板會放在上層的同一個資料夾。
+2. 第一次會列出你在 VS Code 開過的專案資料夾，點一個就好；沒有合適的可以用「文件\DeskHub」，或按「其他資料夾…」自己選。DeskHub 在裡面放一份 `白板名稱.md`（不會蓋掉同名的檔案），再用 VS Code 打開整個資料夾和這個檔案。之後按同一個選項就直接打開；子白板會放在上層的同一個資料夾。
 3. 在文字檔存檔，白板就更新；在白板上改，文字檔也會更新。在 VS Code 打開 File → Auto Save，就接近邊打邊更新。沒裝 VS Code 時用預設的程式打開檔案。
 
 ```text
@@ -454,6 +464,7 @@ dotnet run --project DeskHub.Mcp -c Release -- --selftest .\bin\Release\net10.0-
 | `SearchPalette.cs`、`Focus.cs`、`TaskFiles.cs`、`ImageText.cs` | 全域搜尋、番茄鐘與每日規劃、任務附件、截圖轉文字 |
 | `InboxView.cs`、`WeeklyReviewView.cs`、`BacklogCleanup.cs` | 收件匣、每週回顧、整理待辦池 |
 | `BoardTemplates.cs` | 白板模板 |
+| `BoardOutlinePane.cs` | 白板旁的大綱文字區 |
 | `BoardText.cs` | 白板與文字檔互相轉換、雙向同步 |
 | `Imports.cs` | 定期匯入收件匣、GitHub issue（Google Tasks 在 `GoogleCalendarService.cs`） |
 | `BookmarkletServer.cs` | 瀏覽器書籤按鈕的本機接收端 |

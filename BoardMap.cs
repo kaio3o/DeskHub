@@ -247,14 +247,11 @@ sealed partial class CanvasBoardView
         if (BoardText.PathOf(board.Id) is { } linked && File.Exists(linked)) { BoardText.Edit(linked); return; }
         if (board.Nodes.Count > BoardOutline.MaxNodes) { SetStatus($"節點超過 {BoardOutline.MaxNodes} 個，沒辦法用文字編輯。"); return; }
         var folder = navStack.Select(b => System.IO.Path.GetDirectoryName(BoardText.PathOf(b.BoardId))).LastOrDefault(Directory.Exists);
-        if (folder == null)
-        {
-            var dialog = new OpenFolderDialog { Title = $"選擇「{board.Name}」的專案資料夾（只問這一次）" };
-            if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
-            folder = dialog.FolderName;
-        }
+        folder ??= ChooseFolder(BoardText.Folders(board.Name));
+        if (folder == null) return;
         try
         {
+            Directory.CreateDirectory(folder); // 「文件\DeskHub」第一次用時還不存在
             FlushSave();
             BoardText.Unlink(board.Id); // 原本的文字檔不見了就重新產生
             var path = BoardText.Link(board, folder);
@@ -262,6 +259,28 @@ sealed partial class CanvasBoardView
             BoardText.Edit(path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetStatus("沒有開啟：" + e.Message); }
+    }
+
+    // 點一個現有的資料夾就直接用；清單裡沒有才開選資料夾的視窗。
+    string? ChooseFolder(List<string> folders)
+    {
+        string? chosen = null;
+        var list = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        foreach (var path in folders)
+        {
+            var where = Dialogs.Text(path);
+            (where.TextWrapping, where.TextTrimming, where.FontSize) = (TextWrapping.NoWrap, TextTrimming.CharacterEllipsis, 11.5);
+            var row = Ui.Btn(null, null, () => { }, "WsPill", path);
+            System.Windows.Automation.AutomationProperties.SetName(row, path);
+            row.Content = new StackPanel { Width = 384, Children = { new TextBlock { Text = System.IO.Path.GetFileName(path), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }, where } };
+            (row.Height, row.Margin) = (48, new Thickness(0, 0, 0, 6));
+            row.Click += (_, _) => { chosen = path; Window.GetWindow(row)?.Close(); };
+            list.Children.Add(row);
+        }
+        var body = new StackPanel { Children = { Dialogs.Text("文字檔會放進這個資料夾，之後就直接打開，不會再問。"), list } };
+        if (!Dialogs.Show(Window.GetWindow(this), $"「{board.Name}」用哪個專案資料夾？", body, "其他資料夾…", width: 420)) return chosen;
+        var dialog = new OpenFolderDialog { Title = $"選擇「{board.Name}」的專案資料夾" };
+        return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FolderName : null;
     }
 
     internal void RenderTextBar()
