@@ -83,16 +83,6 @@ sealed partial class CanvasBoardView
     sealed record NodeClip(string? CutId, List<BoardNode> Nodes, List<BoardEdge> Edges);
     sealed record Snapshot(List<BoardNode> Nodes, List<BoardEdge> Edges);
 
-    static readonly (string Keys, string What)[] KeyHelp =
-    [
-        ("Ctrl+A", "全選"), ("Shift／Ctrl+點擊", "加選或取消選取"), ("空白處拖曳", "框選"),
-        ("Ctrl+C／X／V", "複製、剪下、貼上"), ("Ctrl+D", "建立副本"), ("Ctrl+拖曳", "拖出一份副本"), ("Delete", "刪除"),
-        ("Ctrl+G", "成組，加 Shift 解散群組"), ("Ctrl+B", "收進新的子白板"), ("拖到任務卡片上", "收進它的子白板"),
-        ("Ctrl+Z／Ctrl+Y", "復原、重做"), ("方向鍵", "微調位置，加 Shift 移動更多"), ("F2", "編輯節點"),
-        ("Alt+A／H／D", "靠左、水平置中、靠右"), ("Alt+W／V／S", "靠上、垂直置中、靠下"), ("Alt+Shift+H／V", "水平、垂直均分間距"),
-        ("Ctrl+1～6", "切換工作站頁面"), ("Ctrl+9", "顯示整塊白板"), ("Ctrl+0", "回到原點與 100%"), ("Ctrl++／−", "放大、縮小"), ("Space 或中鍵拖曳", "移動畫布"),
-    ];
-
     readonly HashSet<string> selection = [];
     readonly TextBlock selectionText = new() { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 4, 0) };
     readonly List<Button> spreadButtons = [];
@@ -136,7 +126,9 @@ sealed partial class CanvasBoardView
             redo.Clear();
             saved = now;
         }
+        outlineTyping = false;
         BoardStore.SaveBoard(board);
+        RefreshOutline();
     }
 
     internal static void DropOldest(Stack<string> steps, int limit)
@@ -214,24 +206,7 @@ sealed partial class CanvasBoardView
         act();
     }
 
-    void ShowKeyHelp()
-    {
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition());
-        for (var i = 0; i < KeyHelp.Length; i++)
-        {
-            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(27) });
-            var keys = new TextBlock { Text = KeyHelp[i].Keys, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("Accent") };
-            var what = new TextBlock { Text = KeyHelp[i].What, Foreground = Ui.Res("Text") };
-            Grid.SetRow(keys, i);
-            Grid.SetRow(what, i);
-            Grid.SetColumn(what, 1);
-            grid.Children.Add(keys);
-            grid.Children.Add(what);
-        }
-        Dialogs.Show(Window.GetWindow(this), "白板快速鍵", grid, "知道了", width: 380, cancel: false);
-    }
+    void ShowKeyHelp() => Dialogs.Show(Window.GetWindow(this), "白板快速鍵", Shortcuts.List(Shortcuts.Board), "知道了", width: 380, cancel: false);
 
     #endregion
 

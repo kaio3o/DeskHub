@@ -444,6 +444,9 @@ public partial class App : Application
         copy.DueDate = null;
         ok &= copy.DueTime == null;
 
+        // 工作站的按鍵在每一頁都有效，不能和頁面自己的重複
+        var keys = Shortcuts.All.Take(2).SelectMany(g => g.Items).Select(i => i.Keys).ToList();
+        ok &= keys.Distinct().Count() == keys.Count;
         ok &= QuickCapture.Hotkeys.All(k => k == "" || QuickCapture.TryParse(k, out _, out _))
             && QuickCapture.TryParse("Win+Alt+Space", out var mods, out var key) && (mods, key) == (9u, 0x20u)
             && !QuickCapture.TryParse("Space", out _, out _) && !QuickCapture.TryParse("Ctrl+", out _, out _);
@@ -679,52 +682,171 @@ public partial class App : Application
 
     static bool OutlineTest(string dir)
     {
+        var tasks = new List<TodoTask>();
+        var lost = new List<BoardNode>();
         var board = new BoardData { Name = "原名" };
-        string? Apply(string text) => BoardOutline.Apply(text, board);
+        string? Apply(string text) => BoardOutline.Apply(text, board, tasks, lost);
         BoardNode Node(string title) => board.Nodes.Single(n => n.Title == title);
         bool Linked(string from, string to, string label) => board.Edges.Any(e => e.FromId == Node(from).Id && e.ToId == Node(to).Id && e.Label == label);
-        const string text = "# DeskHub\r\n工作站\r\n\t時間線\r\n\t白板\r\n\t\t文字架構\r\n任務\r\n  - [x] 重複任務\r\n  - [ ] 附件\r\n白板 -> 任務 : 節點可轉任務\r\n";
+        const string text = "# DeskHub\r\n<!-- 說明 -> -->\r\n工作站\r\n\t時間線\r\n\t白板\r\n\t\t文字架構\r\n任務\r\n  - [x] 重複任務\r\n  - [ ] 附件\r\n白板 -> 任務 : 節點可轉任務\r\n";
         var ok = Apply(text) == null && board is { Name: "DeskHub", Nodes.Count: 7, Edges.Count: 6 }
             && Linked("工作站", "白板", "") && Linked("白板", "文字架構", "") && Linked("白板", "任務", "節點可轉任務")
             && Node("重複任務") is { Kind: "task", Done: true } && Node("附件") is { Kind: "task", Done: false } && Node("白板").X > Node("工作站").X;
 
-        // 搬位置、改名都沿用原本的節點；已連到待辦的不改完成狀態
+        // 搬位置、改名都沿用原本的節點；連到待辦的不改完成狀態
         var (moved, renamed) = (Node("附件"), Node("時間線"));
         (moved.ChildBoardId, moved.LinkedTaskId, moved.Done, renamed.ColorTag) = ("c", "t", true, "sky");
-        ok &= Apply("工作站\n  日程\n  白板\n    文字架構\n    [ ] 附件\n任務\n  [x] 重複任務") == null
-            && Node("附件") == moved && moved is { ChildBoardId: "c", Done: true } && Node("日程") == renamed && renamed.ColorTag == "sky" && board.Edges.Count == 5;
+        ok &= Apply("工作站\n  日程\n  白板\n    文字架構\n任務\n  [x] 重複任務\n  [ ] 附件") == null && Node("日程") == renamed && renamed.ColorTag == "sky" && board.Edges.Count == 5;
+        ok &= Apply("工作站\n  日程\n  白板\n    文字架構\n    [ ] 附件\n任務\n  [x] 重複任務") == null && Node("附件") == moved && moved is { ChildBoardId: "c", Done: true };
+        // 剪下存檔、再貼上存檔
+        ok &= Apply("工作站\n  白板\n    文字架構\n    [ ] 附件\n任務\n  [x] 重複任務") == null && board.Nodes.Count == 6
+            && Apply("工作站\n  白板\n    文字架構\n    [ ] 附件\n任務\n  [x] 重複任務\n  日程") == null && Node("日程") == renamed && Linked("任務", "日程", "");
 
         // 寫到一半或寫錯：說出第幾行，白板不變
         var (nodes, edges) = (board.Nodes, board.Edges);
-        foreach (var (bad, line) in new[] { ("甲\n甲 ->", 2), ("甲\n甲 -> 乙", 2), ("甲\n  乙\n  乙\n甲 -> 乙", 4), ("甲\n    乙\n  丙", 3), ("甲\n[ ]", 2), ("甲\n# 名稱", 2), ("甲\n甲 -> 甲", 2) })
+        foreach (var (bad, line) in new[] { ("甲\n甲 ->", 2), ("甲\n甲 -> 乙", 2), ("甲\n  乙\n  乙\n甲 -> 乙", 4), ("甲\n    乙\n  丙", 3), ("甲\n[ ]", 2), ("甲\n# 名稱", 2), ("甲\n##", 2), ("甲\n甲 -> 甲", 2) })
             ok &= Apply(bad)?.StartsWith($"第 {line} 行") == true;
         ok &= Apply(" \n") != null && board.Nodes == nodes && board.Edges == edges;
 
-        // 真的存檔，等監看把白板換掉；工作站開著時也要一起換
-        var file = Path.Combine(dir, "架構 #1.txt");
-        File.WriteAllText(file, "甲\n  乙");
-        var id = BoardText.Create(file).Id;
-        ok &= BoardStore.LoadBoard(id).Nodes.Count == 2 && File.ReadAllText(file) == "甲\n  乙";
-        bool Becomes(Func<bool> done)
+        // 手動排過、有群組和圖片的白板：原有的不動，新的不重疊，寫不出來的線留著
+        board = new() { Name = "手排" };
+        BoardNode Put(string kind, string title, double x, double y, string? group = null)
+        {
+            var n = new BoardNode { Kind = kind, Title = title, X = x, Y = y, Width = 240, Height = 120, GroupId = group };
+            board.Nodes.Add(n);
+            return n;
+        }
+        var g = Put("group", "前置", 0, 0);
+        (g.Width, g.Height) = (300, 220);
+        var (a, b, pic) = (Put("text", "甲", 20, 60, g.Id), Put("text", "乙", 500, 10), Put("image", "圖", 830, 10));
+        board.Edges = [new() { FromId = a.Id, ToId = b.Id, Label = "接著", Color = "sky" }, new() { FromId = b.Id, ToId = pic.Id }];
+        var written = BoardOutline.Write(board, tasks);
+        ok &= written.Contains("\n- 乙\n\n## 前置\n- 甲\n\n甲 -> 乙 : 接著\n") && !written.Contains("圖")
+            && Apply(written.Replace("- 乙", "- 乙\n  - 丙\n  - 丁").Replace("- 甲\n", "- 甲\n- 戊\n").Replace("接著", "然後") + "\n## 之後\n己") == null;
+        ok &= (a.X, a.Y, b.X, b.Y, pic.X) == (20, 60, 500, 10, 830) && a.GroupId == g.Id && Node("戊").GroupId == g.Id && Node("己").GroupId == Node("之後").Id
+            && Linked("甲", "乙", "然後") && board.Edges.First(e => e.Label == "然後").Color == "sky" && Linked("乙", "圖", "") && Linked("乙", "丙", "");
+        static Rect Box(BoardNode n) => new(n.X, n.Y, n.Width, n.Height);
+        var cards = board.Nodes.Where(n => n.Kind != "group").ToList();
+        ok &= cards.All(n => cards.All(m => m == n || Rect.Intersect(Box(n), Box(m)) is { IsEmpty: true } or { Width: 0 } or { Height: 0 }))
+            && cards.Where(n => n.GroupId != null).All(n => Box(board.Nodes.Single(m => m.Id == n.GroupId)).Contains(Box(n)));
+
+        // 任何白板轉成文字再轉回來，內容和位置都不變
+        var random = new Random(7);
+        string[] titles = ["甲", "乙", "丙", "丁", "甲", "一：二", "a: b", "- 項目", "[x] 做", "# 井", "x -> y", "", " 空白 ", "兩\n行", "C#"], labels = ["", "", "說明", "a -> b", "甲：乙"];
+        for (var i = 0; i < 300; i++)
+        {
+            board = new() { Name = "隨機" };
+            var ids = Enumerable.Range(0, random.Next(0, 3)).Select(k => Put("group", k == 0 ? "區一" : titles[random.Next(titles.Length)], k * 900, 0).Id).Append(null).ToList();
+            for (var k = random.Next(1, 9); k > 0; k--)
+                Put(random.Next(5) switch { 0 => "image", 1 => "task", _ => "text" }, titles[random.Next(titles.Length)], random.Next(900), random.Next(900), ids[random.Next(ids.Count)]).Done = random.Next(2) == 0;
+            foreach (var n in board.Nodes) { if (n.Kind != "task") n.Done = false; if (random.Next(9) == 0) n.LinkedTaskId = "不在"; }
+            for (var k = random.Next(0, 10); k > 0; k--)
+                board.Edges.Add(new() { FromId = board.Nodes[random.Next(board.Nodes.Count)].Id, ToId = board.Nodes[random.Next(board.Nodes.Count)].Id, Label = labels[random.Next(labels.Length)], Arrow = "both" });
+            board.Edges = board.Edges.Where(e => e.FromId != e.ToId).DistinctBy(e => (e.FromId, e.ToId)).ToList();
+            string State() => System.Text.Json.JsonSerializer.Serialize(new { N = board.Nodes.OrderBy(n => n.Id), E = board.Edges.OrderBy(e => e.Id) });
+            var (before, first) = (State(), BoardOutline.Write(board, tasks));
+            if (BoardOutline.Apply(first, board, tasks) is { } why || State() != before || BoardOutline.Write(board, tasks) != first)
+            {
+                File.WriteAllText(Path.Combine(Path.GetTempPath(), "deskhub-outline.txt"), $"{i}\n{first}\n{before}\n{State()}\n{BoardOutline.Write(board, tasks)}");
+                return false;
+            }
+        }
+
+        // 真的存檔，等監看把白板換掉；工作站開著時也要一起換，反過來改白板也要寫回檔案
+        var saved = new BoardData { Name = "專案/一", Nodes = [new() { Kind = "text", Title = "甲", X = 300, Y = 200 }] };
+        BoardStore.SaveBoard(saved);
+        File.WriteAllText(Path.Combine(dir, "專案_一.md"), "別人的檔案");
+        var file = BoardText.Link(saved, dir);
+        var id = saved.Id;
+        ok &= Path.GetFileName(file) == "專案_一 (2).md" && File.ReadAllText(Path.Combine(dir, "專案_一.md")) == "別人的檔案" && File.ReadAllText(file).Contains("- 甲\n");
+        static void Pump(int ms)
+        {
+            var frame = new DispatcherFrame();
+            _ = Task.Delay(ms).ContinueWith(_ => frame.Continue = false);
+            Dispatcher.PushFrame(frame);
+        }
+        static bool Becomes(Func<bool> done)
         {
             var until = DateTime.UtcNow.AddSeconds(5);
-            while (!done() && DateTime.UtcNow < until)
-            {
-                var frame = new DispatcherFrame();
-                _ = Task.Delay(50).ContinueWith(_ => frame.Continue = false);
-                Dispatcher.PushFrame(frame);
-            }
+            while (!done() && DateTime.UtcNow < until) Pump(50);
             return done();
         }
         WorkspaceWindow.ShowBoardNode(id, null);
-        File.WriteAllText(file + ".new", "# 新名稱\n甲\n  乙\n  丙");
+        File.WriteAllText(file + ".new", "# 新名稱\n\n甲\n\t乙\n\t丙");
         File.Move(file + ".new", file, overwrite: true);
-        ok &= Becomes(() => BoardStore.LoadBoard(id) is { Name: "新名稱", Nodes.Count: 3 });
-        File.WriteAllText(file, "甲\n甲 -> 丁");
-        ok &= Becomes(() => BoardText.ProblemOf(id) != null) && BoardStore.LoadBoard(id).Nodes.Count == 3;
+        ok &= Becomes(() => BoardStore.LoadBoard(id) is { Name: "新名稱", Nodes.Count: 3 }) && BoardStore.LoadBoard(id).Nodes.Single(n => n.Title == "甲") is { X: 300, Y: 200 };
+        Pump(500);
+        ok &= File.ReadAllText(file) == "# 新名稱\n\n甲\n\t乙\n\t丙"; // 只是讀進來，不重寫使用者的排版
+        var edited = BoardStore.LoadBoard(id);
+        edited.Nodes.Single(n => n.Title == "丙").Title = "丙改";
+        edited.Nodes.Add(new() { Kind = "task", Title = "丁", Done = true });
+        WorkspaceWindow.SaveBoard(edited);
+        ok &= Becomes(() => File.ReadAllText(file) is var t && t.Contains("  - 丙改\n") && t.Contains("- [x] 丁\n"));
+        // 文字寫到一半時，白板的修改不能蓋掉它
+        File.WriteAllText(file, "甲\n甲 -> 戊");
+        ok &= Becomes(() => BoardText.ProblemOf(id) != null) && BoardStore.LoadBoard(id).Nodes.Count == 4;
+        WorkspaceWindow.SaveBoard(BoardStore.LoadBoard(id));
+        Pump(500);
+        ok &= File.ReadAllText(file) == "甲\n甲 -> 戊";
         BoardText.Unlink(id);
+
+        // 白板旁的大綱：打字更新圖、圖改了更新文字、寫錯不動圖，連續打字只算一步復原
+        static string Key(string text, Func<string, int, int, (int Start, int Length, string Text)> edit) // | 是游標，兩個 | 是選取範圍
+        {
+            var (start, end) = (text.IndexOf('|'), text.LastIndexOf('|'));
+            var plain = text.Replace("|", "");
+            var change = edit(plain, start, start == end ? 0 : end - start - 1);
+            return plain.Remove(change.Start, change.Length).Insert(change.Start, change.Text).Replace("\r\n", "\n");
+        }
+        ok &= Key("- 甲|", OutlineKeys.Enter) == "- 甲\n- " && Key("  - [x] 甲|", OutlineKeys.Enter) == "  - [x] 甲\n  - [ ] " && Key("- 甲\n  - |", OutlineKeys.Enter) == "- 甲\n- "
+            && Key("- 甲\n- |", OutlineKeys.Enter) == "- 甲\n" && Key("# 名|", OutlineKeys.Enter) == "# 名\n" && Key("|- 甲", OutlineKeys.Enter) == "\n- 甲";
+        ok &= Key("- 甲\n- 乙|", (t, s, l) => OutlineKeys.Indent(t, s, l, false)) == "- 甲\n  - 乙" && Key("|- 甲\n- 乙\n|- 丙", (t, s, l) => OutlineKeys.Indent(t, s, l, false)) == "  - 甲\n  - 乙\n- 丙"
+            && Key("|  - 甲\n\t- 乙\n- 丙|", (t, s, l) => OutlineKeys.Indent(t, s, l, true)) == "- 甲\n- 乙\n- 丙";
+        ok &= OutlineKeys.Ready("- 甲\r\n  - \r\n- [ ] \r\n乙") == "- 甲\r\n\r\n\r\n乙" && OutlineKeys.Follow("甲\n乙", "新\n甲\n乙", 3) == 5 && OutlineKeys.Follow("甲\n乙", "甲\n乙\n丙", 1) == 1 && OutlineKeys.Follow("甲乙丙", "甲丙", 2) == 1;
+
+        var view = WorkspaceWindow.BoardViewForTest!;
+        List<string> Titles() => BoardStore.LoadBoard(id).Nodes.Select(n => n.Title).Order().ToList();
+        var opened = view.TypeOutline(null);
+        ok &= opened.StartsWith("# 新名稱\r\n") && !opened.Contains("<!--") && opened.Contains("  - 丙改");
+        var start = Titles();
+        view.TypeOutline("- 戊\r\n  - 己\r\n  - ");
+        ok &= Titles().SequenceEqual(new[] { "己", "戊" }.Order()) && view.TypeOutline(null) == "- 戊\r\n  - 己\r\n  - "; // 打字的內容不會被重排
+        view.TypeOutline("- 戊\r\n  - 己\r\n  - 庚");
+        view.TypeOutline("- 戊\r\n  - 己\r\n甲 ->");
+        ok &= view.OutlineProblem?.StartsWith("第 3 行") == true && Titles().Count == 3;
+        view.TypeOutline("- 戊\r\n  - 己\r\n  - 庚\r\n- 辛");
+        ok &= view.OutlineProblem == null && Titles().Count == 4;
+        foreach (var next in new[] { "## 區\n- 戊\n  - 己\n- 辛\n\n- 壬", "- 戊\n  - [x] 己\n- 辛二\n\n## 區\n- 壬\n\n戊 -> 壬 : 線", "- 戊\n  - 己\n  - 庚\n- 辛" })
+        {
+            view.TypeOutline(next);
+            ok &= view.OutlineProblem == null && view.DrawnInFull();
+        }
+        view.UndoBoard();
+        ok &= Titles().SequenceEqual(start) && view.TypeOutline(null).Contains("  - 丙改");
+        var outside = BoardStore.LoadBoard(id);
+        outside.Nodes.Add(new() { Kind = "text", Title = "外面加的" });
+        WorkspaceWindow.SaveBoard(outside);
+        ok &= view.TypeOutline(null).Contains("- 外面加的");
+
+        // 從 VS Code 的記錄挑資料夾：最近用的在前，同名的優先，不存在、整個磁碟和壞掉的記錄略過
+        var storage = Path.Combine(dir, "storage");
+        var (one, two) = (Directory.CreateDirectory(Path.Combine(dir, "專案 一")).FullName, Directory.CreateDirectory(Path.Combine(dir, "b#2")).FullName);
+        var records = new[] { one, two, Path.Combine(dir, "沒有"), Path.GetPathRoot(dir)! }.Select(p => $"{{\"folder\":\"file:///{Uri.EscapeDataString(p.Replace('\\', '/')).Replace("%2F", "/")}\"}}").Append("{壞掉").ToList();
+        for (var i = 0; i < records.Count; i++)
+        {
+            var record = Directory.CreateDirectory(Path.Combine(storage, $"{i}")).FullName;
+            File.WriteAllText(Path.Combine(record, "workspace.json"), records[i]);
+            File.WriteAllText(Path.Combine(record, "state.vscdb"), "");
+            File.SetLastWriteTimeUtc(Path.Combine(record, "state.vscdb"), DateTime.UtcNow.AddDays(i));
+        }
+        ok &= BoardText.Folders("別的", storage) is [var newest, var older, var own] && (newest, older) == (two, one) && Path.GetFileName(own) == "DeskHub"
+            && BoardText.Folders("專案 一", storage)[0] == one && BoardText.Folders("", Path.Combine(dir, "沒有")).Count == 1;
+
+        // 小地圖：放開前畫面就要跟著移動
+        ok &= WorkspaceWindow.MapMoves(new Point(1234, -567));
+        ok &= WorkspaceWindow.PageFillsWhilePulling();
         WorkspaceWindow.ForceClose();
-        return ok && BoardStore.LoadBoard(id).Nodes.Count == 3;
+        return ok;
     }
 
     static bool ExchangeTest()

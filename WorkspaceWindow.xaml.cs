@@ -91,6 +91,26 @@ public partial class WorkspaceWindow : Window
     }
 
     internal static void BoardListChanged() => instance?.boardView?.RenderBoardTabs();
+    internal static CanvasBoardView? BoardViewForTest => instance?.boardView;
+
+    internal static bool MapMoves(Point to) // 自我測試用
+    {
+        if (instance?.boardView is not { } view) return false;
+        view.CenterOn(to);
+        return (view.ViewCenter - to).Length < 1;
+    }
+
+    internal static bool PageFillsWhilePulling() // 自我測試用：拉到一半時，頁面右緣仍貼齊視窗
+    {
+        if (instance is not { } w) return false;
+        var was = w.sideOpen;
+        w.PullSidebar(180);
+        w.UpdateLayout();
+        var ok = Math.Abs(w.PageArea.ActualWidth + 180 - w.Frame.ActualWidth) < 1 && w.PageArea.TranslatePoint(default, w.Frame).X == 180;
+        w.SetSidebar(was, 0);
+        return ok;
+    }
+
     internal static void BoardTextChanged() => instance?.boardView?.RenderTextBar();
 
     public static void ApplyThemeIfOpen()
@@ -174,7 +194,6 @@ public partial class WorkspaceWindow : Window
         SideGrip.DragStarted += (_, _) =>
         {
             Sidebar.BeginAnimation(WidthProperty, null);
-            PageShift.BeginAnimation(TranslateTransform.XProperty, null);
             grabbed = System.Windows.Input.Mouse.GetPosition(Frame).X - Sidebar.Width;
             SyncCalendar(force: true);
         };
@@ -194,28 +213,24 @@ public partial class WorkspaceWindow : Window
     // 0＝收起，1＝展開
     double SidePull => (Sidebar.Width - SideClosed) / (SideOpen - SideClosed);
 
-    // 拖拉途中：側邊欄跟著滑鼠，頁面只平移，不每一格重新排版。
+    // 拖拉途中：側邊欄跟著滑鼠，頁面在旁邊補滿剩下的寬度。
     void PullSidebar(double width)
     {
         Sidebar.Width = Math.Clamp(width, SideClosed, SideOpen);
-        PageShift.X = Sidebar.Width - PageArea.Margin.Left;
         foreach (var part in new UIElement[] { SideHead, CalendarHost, TodayTile }) part.BeginAnimation(OpacityProperty, null);
-        SideHead.Opacity = CalendarHost.Opacity = SidePull;
-        TodayTile.Opacity = Math.Max(0, 1 - SidePull * 2);
+        SideHead.Opacity = CalendarHost.Opacity = Math.Max(0, SidePull * 1.5 - 0.5); // 窄到會切到文字之前就淡出
+        TodayTile.Opacity = Math.Max(0, 1 - SidePull * 3);
     }
 
     void SetSidebar(bool open, int ms = 220)
     {
         var width = open ? SideOpen : SideClosed;
-        var pageAt = PageArea.Margin.Left + PageShift.X;
         sideOpen = open;
         SideHead.IsHitTestVisible = CalendarHost.IsHitTestVisible = open;
         TodayTile.IsHitTestVisible = !open;
-        PageArea.Margin = new Thickness(width, 0, 0, 0);
         Motion.To(Sidebar, WidthProperty, width, ms);
-        Motion.To(PageShift, TranslateTransform.XProperty, 0, ms, pageAt - width);
-        Motion.To(SideHead, OpacityProperty, open ? 1 : 0, ms);
-        Motion.To(CalendarHost, OpacityProperty, open ? 1 : 0, ms);
+        Motion.To(SideHead, OpacityProperty, open ? 1 : 0, open ? ms : ms / 2);
+        Motion.To(CalendarHost, OpacityProperty, open ? 1 : 0, open ? ms : ms / 2);
         Motion.To(TodayTile, OpacityProperty, open ? 0 : 1, ms);
         SyncCalendar();
         if (Settings.Current.SidebarOpen == open) return;

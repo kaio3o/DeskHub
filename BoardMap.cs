@@ -13,12 +13,13 @@ sealed class BoardMap : FrameworkElement
 {
     public Func<(List<(Rect Box, Brush Fill)> Nodes, Rect View)>? Source { get; init; }
     public Action<Point>? MoveTo { get; init; } // 白板座標，要移到畫面中央
+    Vector grab; // 從方框裡面按下時，保持按住的那一點，不會先跳一下
     Rect? held; // 拖曳期間固定範圍，不然畫面一動縮圖跟著縮放，點的位置會跑掉
 
     public BoardMap()
     {
         (Width, Height, ClipToBounds, Cursor) = (200, 126, true, Cursors.Hand);
-        MouseLeftButtonDown += (_, e) => { held = Area(); CaptureMouse(); Go(e); };
+        MouseLeftButtonDown += (_, e) => { held = Area(); CaptureMouse(); grab = Grab(At(e)); Go(e); };
         MouseMove += (_, e) => { if (IsMouseCaptured) Go(e); };
         MouseLeftButtonUp += (_, _) => ReleaseMouseCapture();
         LostMouseCapture += (_, _) => { held = null; InvalidateVisual(); };
@@ -41,9 +42,20 @@ sealed class BoardMap : FrameworkElement
     void Go(MouseEventArgs e)
     {
         e.Handled = true;
+        MoveTo?.Invoke(At(e) + grab);
+    }
+
+    Point At(MouseEventArgs e)
+    {
         var m = Fit(Area());
         m.Invert();
-        MoveTo?.Invoke(m.Transform(e.GetPosition(this)));
+        return m.Transform(e.GetPosition(this));
+    }
+
+    Vector Grab(Point at)
+    {
+        var view = Source!().View;
+        return view.Contains(at) ? view.Location + new Vector(view.Width / 2, view.Height / 2) - at : default;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -69,6 +81,7 @@ sealed partial class CanvasBoardView
 
     BoardMap map = null!;
     Border mapBox = null!;
+    Button mapButton = null!; // 小地圖開著時亮起來
 
     Border BuildMap()
     {
@@ -81,12 +94,7 @@ sealed partial class CanvasBoardView
                     .Select(n => (GetNodeDisplayRect(n), IsGroup(n) ? ResolveGroupColors(n.ColorTag).Bg : n.ColorTag.Length > 0 ? ResolveGroupColors(n.ColorTag).Border : Ui.Res("Subtle"))).ToList();
                 return (nodes, new Rect(ScreenToCanvas(new Point(0, 0)), ScreenToCanvas(new Point(viewport.ActualWidth, viewport.ActualHeight))));
             },
-            MoveTo = p =>
-            {
-                DismissQuickCreateCard();
-                var zoom = View.M11;
-                MoveView(new Matrix(zoom, 0, 0, zoom, viewport.ActualWidth / 2 - p.X * zoom, viewport.ActualHeight / 2 - p.Y * zoom), 0);
-            },
+            MoveTo = CenterOn,
         };
         worldTransform.Changed += (_, _) => map.InvalidateVisual();
         viewport.SizeChanged += (_, _) => map.InvalidateVisual();
@@ -97,9 +105,20 @@ sealed partial class CanvasBoardView
         return mapBox;
     }
 
+    internal void CenterOn(Point p)
+    {
+        DismissQuickCreateCard();
+        var zoom = View.M11;
+        MoveView(new Matrix(zoom, 0, 0, zoom, viewport.ActualWidth / 2 - p.X * zoom, viewport.ActualHeight / 2 - p.Y * zoom), 0);
+    }
+
+    internal Point ViewCenter => ScreenToCanvas(new Point(viewport.ActualWidth / 2, viewport.ActualHeight / 2));
+
     // 節點內容或位置變了
     void RefreshMap()
     {
+        mapButton.Style = Ui.Style(Settings.Current.BoardMap ? "WsActive" : "WsGhost");
+        mapButton.Padding = new Thickness(0);
         mapBox.Visibility = Settings.Current.BoardMap && board.Nodes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         map.InvalidateVisual();
     }
@@ -221,38 +240,62 @@ sealed partial class CanvasBoardView
         }
     }
 
-    // 一律開新白板：文字檔存檔時會換掉整塊內容，不能接到已經畫好的白板上。
-    void NewTextBoard()
+    // 第一次才問資料夾；子白板跟著上層放在同一個地方。
+    void OpenInCode()
     {
-        var dialog = new SaveFileDialog { Title = "選擇文字檔，或輸入新檔名", FileName = "架構.txt", DefaultExt = "txt", Filter = "文字檔|*.txt;*.md", OverwritePrompt = false };
-        if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
-        var linked = BoardStore.LoadTopLevelIndex().Find(b => string.Equals(BoardText.PathOf(b.Id), dialog.FileName, StringComparison.OrdinalIgnoreCase));
-        if (linked != null) { SwitchToTopBoard(linked); return; }
-        if (BoardStore.TryLoadIndex() == null) { SetStatus(UnreadText); return; }
+        if (board.Unread) { SetStatus(UnreadText); return; }
+        if (BoardText.PathOf(board.Id) is { } linked && File.Exists(linked)) { BoardText.Edit(linked); return; }
+        if (board.Nodes.Count > BoardOutline.MaxNodes) { SetStatus($"節點超過 {BoardOutline.MaxNodes} 個，沒辦法用文字編輯。"); return; }
+        var folder = navStack.Select(b => System.IO.Path.GetDirectoryName(BoardText.PathOf(b.BoardId))).LastOrDefault(Directory.Exists);
+        folder ??= ChooseFolder(BoardText.Folders(board.Name));
+        if (folder == null) return;
         try
         {
+            Directory.CreateDirectory(folder); // 「文件\DeskHub」第一次用時還不存在
             FlushSave();
-            var created = BoardText.Create(dialog.FileName);
-            SwitchToTopBoard(new BoardIndexEntry { Id = created.Id, Name = created.Name });
-            FitView();
-            BoardText.Edit(dialog.FileName);
+            BoardText.Unlink(board.Id); // 原本的文字檔不見了就重新產生
+            var path = BoardText.Link(board, folder);
+            RenderTextBar();
+            BoardText.Edit(path);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetStatus("沒有建立：" + e.Message); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { SetStatus("沒有開啟：" + e.Message); }
+    }
+
+    // 點一個現有的資料夾就直接用；清單裡沒有才開選資料夾的視窗。
+    string? ChooseFolder(List<string> folders)
+    {
+        string? chosen = null;
+        var list = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        foreach (var path in folders)
+        {
+            var where = Dialogs.Text(path);
+            (where.TextWrapping, where.TextTrimming, where.FontSize) = (TextWrapping.NoWrap, TextTrimming.CharacterEllipsis, 11.5);
+            var row = Ui.Btn(null, null, () => { }, "WsPill", path);
+            System.Windows.Automation.AutomationProperties.SetName(row, path);
+            row.Content = new StackPanel { Width = 384, Children = { new TextBlock { Text = System.IO.Path.GetFileName(path), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }, where } };
+            (row.Height, row.Margin) = (48, new Thickness(0, 0, 0, 6));
+            row.Click += (_, _) => { chosen = path; Window.GetWindow(row)?.Close(); };
+            list.Children.Add(row);
+        }
+        var body = new StackPanel { Children = { Dialogs.Text("文字檔會放進這個資料夾，之後就直接打開，不會再問。"), list } };
+        if (!Dialogs.Show(Window.GetWindow(this), $"「{board.Name}」用哪個專案資料夾？", body, "其他資料夾…", width: 420)) return chosen;
+        var dialog = new OpenFolderDialog { Title = $"選擇「{board.Name}」的專案資料夾" };
+        return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FolderName : null;
     }
 
     internal void RenderTextBar()
     {
         textBar.Children.Clear();
         if (BoardText.PathOf(board.Id) is not { } path) return;
-        textBar.Children.Add(Ui.Btn(System.IO.Path.GetFileName(path), "\uE70F", () => BoardText.Edit(path), "WsPill", $"打開 {path}\n存檔後白板會跟著更新。在白板上新增、刪除或移動的節點，下次存檔時會換回文字檔的內容。"));
+        textBar.Children.Add(Ui.Btn(System.IO.Path.GetFileName(path), "\uE70F", () => OpenInCode(), "WsPill", $"用 VS Code 打開 {path}\n文字檔和白板會互相更新。"));
         textBar.Children.Add(Ui.Btn("停止連動", null, () =>
         {
             BoardText.Unlink(board.Id);
             RenderTextBar();
-            SetStatus("已停止連動，文字檔還在原處，白板可以自由編輯。");
-        }, "WsGhost", "白板留著目前的內容，不再跟著文字檔更新"));
+            SetStatus("已停止連動，文字檔還在原處。");
+        }, "WsGhost", "文字檔和白板都留著，之後不再互相更新"));
         if (BoardText.ProblemOf(board.Id) is not { } problem) return;
-        var text = new TextBlock { Text = problem + "（先保留上一次的圖）", FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        var text = new TextBlock { Text = problem + "（白板先保持原樣）", FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
         text.SetResourceReference(TextBlock.ForegroundProperty, "Error");
         textBar.Children.Add(text);
     }
