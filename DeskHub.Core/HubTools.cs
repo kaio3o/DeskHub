@@ -12,10 +12,14 @@ interface IHubData
     BoardData? ReadBoard(string id); // 每次都是新的物件，改了不存就等於沒改
     void SaveBoard(BoardData board);
     void Commit(bool tasks, bool notes);
+    void PutInTrash(TrashItem item); // 存不進去就拋例外；原處由呼叫端移除
+    IEnumerable<GoogleEvent> EventsOn(DateTime day);
     (List<Theme> Themes, List<string> Problems) CustomThemes();
     void SaveTheme(Theme theme);
     string CurrentTheme { get; set; }
     string? AccentOverride { get; }
+    ActionUndoStore UndoStore { get; }
+    void TakeFromTrash(HashSet<string> ids); // 任務或隨手記的 ID
 }
 
 // 所有工具的實作，live-ipc 與 offline-file 共用。參數要先通過 ToolSchemas.Validate。
@@ -33,10 +37,16 @@ static class HubTools
         "get_board" => GetBoard(data, args),
         "apply_board_ops" => ApplyBoardOps(data, args),
         "auto_layout_board" => AutoLayout(data, args),
+        "create_child_board" => CreateChildBoard(data, args),
+        "search_all" => SearchAll(data, args),
+        "delete_item" => DeleteItem(data, args),
+        "list_events" => ListEvents(data, args),
         "list_themes" => ListThemes(data),
         "get_theme" => GetTheme(data, args),
         "save_theme" => SaveTheme(data, args),
         "apply_theme" => ApplyTheme(data, args),
+        "list_undo" => ListUndo(data, args),
+        "undo_last_action" => UndoLastAction(data, args),
         _ => throw Invalid($"Unknown command: {name}"),
     };
 
@@ -60,6 +70,8 @@ static class HubTools
     static string? Iso(DateTime? time) => time?.ToString("O", CultureInfo.InvariantCulture);
     static bool Has(string text, string? query) => query == null || text.Contains(query, StringComparison.OrdinalIgnoreCase);
 
+    internal static string Revision(TodoTask task) => (string)TaskView(task)["revision"]!;
+    internal static string Revision(NoteItem note) => (string)NoteView(note)["revision"]!;
     static string RevisionOf(JsonObject view) => DataDir.Sha256Hex(Wire.Text(view), 12);
 
     static void CheckRevision(JsonObject args, string current)
@@ -111,6 +123,12 @@ static class HubTools
         Fill(note, args);
         data.Notes.Add(note);
         data.Commit(tasks: false, notes: true);
+        data.UndoStore.Push(data, new ActionUndoEntry
+        {
+            Tool = "create_note",
+            Summary = $"新增隨手記：{Brief(note.Title, note.Content)}",
+            Notes = [ActionUndoStore.SnapshotNote(null, note.Id)],
+        });
         return new() { ["note"] = NoteView(note) };
     }
 
@@ -118,8 +136,15 @@ static class HubTools
     {
         var note = NoteOf(data, (string)args["id"]!);
         CheckRevision(args, (string)NoteView(note)["revision"]!);
+        var before = ActionUndoStore.SnapshotNote(note, note.Id);
         Fill(note, args);
         data.Commit(tasks: false, notes: true);
+        data.UndoStore.Push(data, new ActionUndoEntry
+        {
+            Tool = "update_note",
+            Summary = $"更新隨手記：{Brief(note.Title, note.Content)}",
+            Notes = [before],
+        });
         return new() { ["note"] = NoteView(note) };
     }
 
@@ -140,9 +165,17 @@ static class HubTools
         task.ColorTag = (string?)args["colorTag"] ?? "";
         task.InBacklog = (bool?)args["inBacklog"] ?? true;
         var delete = (string?)args["afterAction"] == "delete";
+        var undo = new ActionUndoEntry
+        {
+            Tool = "promote_note_to_task",
+            Summary = $"隨手記轉任務：{Brief(task.Title)}",
+            Tasks = [ActionUndoStore.SnapshotTask(null, task.Id)],
+        };
+        if (delete) undo.Notes.Add(ActionUndoStore.SnapshotNote(note, note.Id));
         data.Tasks.Add(task);
         if (delete) data.Notes.Remove(note);
         data.Commit(tasks: true, notes: delete);
+        data.UndoStore.Push(data, undo);
         return new() { ["task"] = TaskView(task), ["noteAction"] = delete ? "deleted" : "kept", ["noteId"] = note.Id };
     }
 
@@ -158,6 +191,10 @@ static class HubTools
             ["title"] = task.Title,
             ["column"] = task.Column,
             ["inBacklog"] = task.InBacklog,
+            ["inInbox"] = task.InInbox,
+            ["source"] = task.Source,
+            ["sourceId"] = task.SourceId,
+            ["sourceUrl"] = task.SourceUrl,
             ["dueDate"] = task.DueDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             ["dueTime"] = task.DueTime == null ? null : task.DueClock,
             ["completedAt"] = Iso(task.CompletedAt),
@@ -172,10 +209,13 @@ static class HubTools
 
     static JsonObject ListTasks(IHubData data, JsonObject args)
     {
-        var (column, backlog, color, query) = ((int?)args["column"], (bool?)args["inBacklog"], (string?)args["colorTag"], (string?)args["query"]);
+        var (column, backlog, inbox, source, color, query) = ((int?)args["column"], (bool?)args["inBacklog"], (bool?)args["inInbox"], (string?)args["source"], (string?)args["colorTag"], (string?)args["query"]);
         var (from, to) = (Date(args, "dueFrom"), Date(args, "dueTo"));
         return Page("tasks", data.Tasks.Where(t => (Has(t.Title, query) || Has(t.Note, query))
-            && (column == null || t.Column == column) && (backlog == null || t.InBacklog == backlog) && (color == null || t.ColorTag == color)
+            && (column == null || t.Column == column) && (backlog == null || t.InBacklog == backlog)
+            && (inbox == null || t.InInbox == inbox)
+            && (source == null || string.Equals(t.Source, source, StringComparison.OrdinalIgnoreCase))
+            && (color == null || t.ColorTag == color)
             && (from == null || t.DueDate?.Date >= from) && (to == null || t.DueDate?.Date <= to)).ToList(), args, TaskView);
     }
 
@@ -185,27 +225,56 @@ static class HubTools
         var title = (string?)args["title"];
         if (title != null ? string.IsNullOrWhiteSpace(title) : id == null) throw Invalid("title is required and cannot be blank.");
         var (due, time) = (Date(args, "dueDate"), Time(args, "dueTime"));
+        var (source, sourceId, sourceUrl) = (((string?)args["source"])?.Trim() ?? "", ((string?)args["sourceId"])?.Trim() ?? "", ((string?)args["sourceUrl"])?.Trim() ?? "");
+
+        if (sourceUrl.Length > 0 && !(Uri.TryCreate(sourceUrl, UriKind.Absolute, out var link) && link.Scheme is "http" or "https")) throw Invalid("sourceUrl must be an http or https URL.");
+
+        // N13 防重複：新增任務時若已存在同來源且同 sourceId 或同 sourceUrl 的項目，直接回傳既有任務
+        if (id == null && (sourceId.Length > 0 || sourceUrl.Length > 0))
+        {
+            if (source.Length == 0) source = "mcp";
+            var existing = data.Tasks.FirstOrDefault(t => t.SameSource(source, sourceId, sourceUrl));
+            if (existing != null)
+                return new() { ["created"] = false, ["duplicate"] = true, ["task"] = TaskView(existing) };
+        }
+
         var task = id == null ? new TodoTask() : data.Tasks.FirstOrDefault(t => t.Id == id) ?? throw NotFound($"Task not found: {id}");
         if (id != null) CheckRevision(args, (string)TaskView(task)["revision"]!);
         if (time != null && (args.ContainsKey("dueDate") ? due : task.DueDate) == null && string.IsNullOrEmpty((string?)args["repeat"])) throw Invalid("dueTime needs a dueDate.");
+        var before = id == null ? ActionUndoStore.SnapshotTask(null, task.Id) : ActionUndoStore.SnapshotTask(task, task.Id);
 
         task.Title = title ?? task.Title;
         task.Note = (string?)args["note"] ?? task.Note;
         task.ColorTag = (string?)args["colorTag"] ?? task.ColorTag;
+        if (source.Length > 0 || args.ContainsKey("source")) task.Source = source; // 沒寫來源時存 mcp，下次才比對得到
+        if (args.ContainsKey("sourceId")) task.SourceId = sourceId;
+        if (args.ContainsKey("sourceUrl")) task.SourceUrl = sourceUrl;
         if (args.ContainsKey("dueDate")) task.DueDate = due;
         if (args["steps"] is JsonArray steps) task.Steps = [.. steps.Select(s => new Step { Name = (string)s!["name"]!, Done = (bool)s["done"]! })];
         if ((string?)args["repeat"] is { } repeat) task.SetRepeat(repeat);
         if (args.ContainsKey("dueTime")) task.DueTime = time;
-        // 和看板的移動一致：進欄位就離開待辦池，回待辦池就回到待處理
-        var (column, backlog) = ((int?)args["column"], (bool?)args["inBacklog"]);
-        if (column != null || backlog != null)
+        // 和看板的移動一致：進欄位就離開待辦池與收件匣，回待辦池/收件匣就回到待處理
+        var (column, backlog, inbox) = ((int?)args["column"], (bool?)args["inBacklog"], (bool?)args["inInbox"]);
+        if (inbox != null)
+        {
+            task.InInbox = inbox.Value;
+            if (inbox.Value) { task.InBacklog = false; task.SetColumn(0); }
+        }
+        if (inbox != true && (column != null || backlog != null))
         {
             task.SetColumn(column ?? (backlog == true ? 0 : task.Column));
             task.InBacklog = backlog ?? false;
+            if (inbox == null && (column != null || backlog == true)) task.InInbox = false;
         }
         if (id == null) data.Tasks.Add(task);
         data.Commit(tasks: true, notes: false);
-        return new() { ["created"] = id == null, ["task"] = TaskView(task) };
+        data.UndoStore.Push(data, new ActionUndoEntry
+        {
+            Tool = "upsert_task",
+            Summary = $"{(id == null ? "新增任務" : "更新任務")}：{Brief(task.Title)}",
+            Tasks = [before],
+        });
+        return new() { ["created"] = id == null, ["duplicate"] = false, ["task"] = TaskView(task) };
     }
 
     #endregion
@@ -297,7 +366,8 @@ static class HubTools
 
     static JsonObject ApplyBoardOps(IHubData data, JsonObject args)
     {
-        var board = BoardOf(data, args).Board;
+        var (board, boardName, _) = BoardOf(data, args);
+        var boardBefore = ActionUndoStore.SnapshotBoard(board);
         var edit = new BoardEditor(board, data.Tasks);
         var (applied, errors) = (new JsonArray(), new JsonArray());
         var ops = (JsonArray)args["ops"]!;
@@ -328,9 +398,18 @@ static class HubTools
         }
         else if (applied.Count > 0)
         {
+            var taskSnapshots = edit.TouchedTasks.Select(t => ActionUndoStore.SnapshotTask(t, t.Id)).ToList();
             foreach (var change in edit.TaskEdits) change();
             data.SaveBoard(board);
             data.Commit(tasks: edit.TaskEdits.Count > 0, notes: false);
+            data.UndoStore.Push(data, new ActionUndoEntry
+            {
+                Tool = "apply_board_ops",
+                Summary = $"修改白板「{boardName}」（{applied.Count} 筆）",
+                BoardId = board.Id,
+                BoardBeforeJson = boardBefore,
+                Tasks = taskSnapshots,
+            });
         }
 
         var result = new JsonObject();
@@ -345,7 +424,8 @@ static class HubTools
 
     static JsonObject AutoLayout(IHubData data, JsonObject args)
     {
-        var board = BoardOf(data, args).Board;
+        var (board, boardName, _) = BoardOf(data, args);
+        var boardBefore = ActionUndoStore.SnapshotBoard(board);
         string? groupId = null;
         if ((string?)args["scope"] == "group")
         {
@@ -360,6 +440,14 @@ static class HubTools
         var moved = board.Nodes.Count(n => before[n.Id] != (n.X, n.Y));
         data.SaveBoard(board);
         data.Commit(tasks: false, notes: false);
+        if (moved > 0)
+            data.UndoStore.Push(data, new ActionUndoEntry
+            {
+                Tool = "auto_layout_board",
+                Summary = $"自動排版白板「{boardName}」（{moved} 個節點）",
+                BoardId = board.Id,
+                BoardBeforeJson = boardBefore,
+            });
         return new()
         {
             ["boardId"] = board.Id,
@@ -367,6 +455,110 @@ static class HubTools
             ["updatedAt"] = Iso(board.UpdatedAt),
             ["revision"] = RevisionOf(ContentView(data, board, geometry: true)),
         };
+    }
+
+    #endregion
+
+    #region 跨元件
+
+    static JsonObject CreateChildBoard(IHubData data, JsonObject args)
+    {
+        var board = BoardOf(data, args).Board;
+        var nodeId = (string)args["nodeId"]!;
+        var node = board.Nodes.FirstOrDefault(n => n.Id == nodeId) ?? throw NotFound($"Node not found: {nodeId}");
+        if (node.Kind == "group") throw Invalid("A group cannot hold a child board; use a node inside it.");
+        var created = string.IsNullOrEmpty(node.ChildBoardId);
+        var name = BoardFiles.TitleOf(node, data.Tasks);
+        if (created)
+        {
+            var child = new BoardData { Name = name, ParentBoardId = board.Id };
+            data.SaveBoard(child); // 先存子白板，中途出事時節點不會指到不存在的檔案
+            node.ChildBoardId = child.Id;
+            data.SaveBoard(board);
+            data.Commit(tasks: false, notes: false);
+        }
+        return new()
+        {
+            ["created"] = created,
+            ["boardId"] = node.ChildBoardId,
+            ["name"] = name,
+            ["parentBoardId"] = board.Id,
+            ["parentRevision"] = RevisionOf(ContentView(data, board, geometry: true)),
+        };
+    }
+
+    // 每個關鍵字都要出現，用空白隔開。
+    public static bool MatchesAll(string text, string query) =>
+        query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+
+    static JsonObject SearchAll(IHubData data, JsonObject args)
+    {
+        var query = (string)args["query"]!;
+        if (string.IsNullOrWhiteSpace(query)) throw Invalid("query cannot be blank.");
+        var hits = new List<JsonObject>();
+        void Add(string type, string id, string title, string body, Action<JsonObject>? more = null)
+        {
+            if (!MatchesAll($"{title}\n{body}", query)) return;
+            var hit = new JsonObject { ["type"] = type, ["id"] = id, ["title"] = title, ["excerpt"] = body.Length > 200 ? body[..200] + "…" : body };
+            more?.Invoke(hit);
+            hits.Add(hit);
+        }
+        foreach (var t in data.Tasks) Add("task", t.Id, t.Title, t.Note);
+        foreach (var n in data.Notes) Add("note", n.Id, n.Title, n.Content, h => h["archived"] = n.Archived);
+        foreach (var (board, name, _) in Boards(data, data.BoardIndex()))
+        {
+            Add("board", board.Id, name, "");
+            foreach (var node in board.Nodes)
+            {
+                var task = data.Tasks.FirstOrDefault(t => t.Id == node.LinkedTaskId);
+                Add("node", node.Id, task?.Title ?? node.Title, $"{task?.Note ?? node.Content}\n{node.Url}".Trim(), h => (h["boardId"], h["boardName"]) = (board.Id, name));
+            }
+        }
+        return Page("results", hits, args, h => h);
+    }
+
+    static JsonObject DeleteItem(IHubData data, JsonObject args)
+    {
+        var (type, id) = ((string)args["type"]!, (string)args["id"]!);
+        var undo = new ActionUndoEntry { Tool = "delete_item" };
+        if (type == "task")
+        {
+            var task = data.Tasks.FirstOrDefault(t => t.Id == id) ?? throw NotFound($"Task not found: {id}");
+            CheckRevision(args, (string)TaskView(task)["revision"]!);
+            undo.Summary = $"刪除任務：{Brief(task.Title)}";
+            undo.Tasks.Add(ActionUndoStore.SnapshotTask(task, id));
+            data.PutInTrash(new TrashItem { Task = task });
+            data.Tasks.Remove(task);
+        }
+        else
+        {
+            var note = NoteOf(data, id);
+            CheckRevision(args, (string)NoteView(note)["revision"]!);
+            undo.Summary = $"刪除隨手記：{Brief(note.Title, note.Content)}";
+            undo.Notes.Add(ActionUndoStore.SnapshotNote(note, id));
+            data.PutInTrash(new TrashItem { Note = note });
+            data.Notes.Remove(note);
+        }
+        data.Commit(tasks: type == "task", notes: type == "note");
+        data.UndoStore.Push(data, undo);
+        return new() { ["type"] = type, ["id"] = id, ["movedToTrash"] = true };
+    }
+
+    static JsonObject ListEvents(IHubData data, JsonObject args)
+    {
+        var from = Date(args, "from") ?? DateTime.Today;
+        var to = Date(args, "to") ?? from;
+        if (to < from || (to - from).TotalDays > 62) throw Invalid("to must be on or after from, at most 62 days later.");
+        var events = Enumerable.Range(0, (to - from).Days + 1).SelectMany(d => data.EventsOn(from.AddDays(d))).DistinctBy(e => (e.CalendarId, e.Id, e.Start)).ToList();
+        return Page("events", events, args, e => new()
+        {
+            ["id"] = e.Id,
+            ["title"] = e.Title,
+            ["start"] = e.IsAllDay ? e.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : Iso(e.Start),
+            ["end"] = e.IsAllDay ? e.End.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : Iso(e.End),
+            ["isAllDay"] = e.IsAllDay,
+            ["location"] = e.Location,
+        });
     }
 
     #endregion
@@ -480,6 +672,52 @@ static class HubTools
         result.Remove("theme");
         result.Insert(0, "currentThemeId", theme.Id);
         return result;
+    }
+
+    #endregion
+
+    #region 復原
+
+    static string Brief(params string[] candidates)
+    {
+        var text = candidates.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? "";
+        var first = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+        return first.Length > 24 ? first[..24] + "…" : first;
+    }
+
+    static JsonObject UndoEntryView(ActionUndoEntry e) => new()
+    {
+        ["id"] = e.Id,
+        ["timestamp"] = Iso(e.Timestamp),
+        ["tool"] = e.Tool,
+        ["summary"] = e.Summary,
+        ["boardId"] = e.BoardId,
+        ["taskCount"] = e.Tasks.Count,
+        ["noteCount"] = e.Notes.Count,
+    };
+
+    static JsonObject ListUndo(IHubData data, JsonObject args)
+    {
+        var items = data.UndoStore.Recent((int?)args["limit"] ?? 20);
+        return new()
+        {
+            ["count"] = data.UndoStore.Count,
+            ["entries"] = new JsonArray([.. items.Select(UndoEntryView)]),
+        };
+    }
+
+    static JsonObject UndoLastAction(IHubData data, JsonObject args)
+    {
+        var id = (string?)args["id"];
+        var (undone, changed) = data.UndoStore.Undo(data, id);
+        if (changed) throw new ToolException(ToolException.RevisionConflict, $"Not undone: the content of \"{undone!.Summary}\" was changed or removed after that action. The user can still force it from the DeskHub tray menu or settings.");
+        if (undone == null)
+            throw id == null ? NotFound("No AI actions to undo.") : NotFound($"Undo entry not found: {id}");
+        return new()
+        {
+            ["undone"] = UndoEntryView(undone),
+            ["remainingCount"] = data.UndoStore.Count,
+        };
     }
 
     #endregion

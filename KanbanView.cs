@@ -8,7 +8,7 @@ namespace DeskHub;
 // 看板頁：與桌面層同一份任務，多了待辦池欄、備註、步驟、所在白板與完整的已完成紀錄。
 sealed class KanbanView : UserControl, IWorkspaceTabView
 {
-    const int Backlog = -1;
+    internal const int Backlog = -1;
     const int DoneLimit = 60;
     static readonly (int Column, string Name, string Empty)[] Columns =
     [
@@ -64,6 +64,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
     string? colorFilter; // null 是全部
     string? boardFilter; // 白板 ID，null 是全部，"" 是不在任何白板上
     Action paintFilters = () => { };
+    Button? cleanupBtn;
 
     bool Matches(TodoTask task, Dictionary<string, (string BoardId, string Name)> boards)
     {
@@ -127,8 +128,12 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
             queryBox.Clear();
             Refilter();
         }, "WsGhost");
-        clear.Margin = new Thickness(0, 0, 0, 6);
+        clear.Margin = new Thickness(0, 0, 8, 6);
         bar.Children.Add(clear);
+
+        cleanupBtn = Ui.Btn("整理待辦池", "\uE74D", () => BacklogCleanup.Open(Window.GetWindow(this)), "WsGhost", "檢視並整理超過 14 天未處理的待辦池任務");
+        cleanupBtn.Margin = new Thickness(0, 0, 0, 6);
+        bar.Children.Add(cleanupBtn);
 
         void Label(Button button, string text, bool on)
         {
@@ -143,6 +148,14 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
             var name = boardFilter switch { null => "全部", "" => "不在白板上", _ => BoardStore.TaskBoards().Values.FirstOrDefault(b => b.BoardId == boardFilter).Name ?? "（已不存在）" };
             Label(board, "白板：" + name, boardFilter != null);
             clear.Visibility = Filtering ? Visibility.Visible : Visibility.Collapsed;
+            if (cleanupBtn != null)
+            {
+                var staleCount = BacklogCleanup.CountStale();
+                var textBlock = ((StackPanel)cleanupBtn.Content).Children.OfType<TextBlock>().Last();
+                textBlock.Text = staleCount > 0 ? $"整理待辦池（{staleCount}）" : "整理待辦池";
+                cleanupBtn.Style = Ui.Style(staleCount > 0 ? "WsActive" : "WsGhost");
+                System.Windows.Automation.AutomationProperties.SetName(cleanupBtn, textBlock.Text);
+            }
         };
         return bar;
     }
@@ -212,7 +225,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         for (var i = 0; i < Columns.Length; i++)
         {
             var column = Columns[i].Column;
-            var tasks = Hub.Tasks.Where(t => Matches(t, boards)).Where(t => column == Backlog ? t.InBacklog && !t.IsDone : column == 2 ? t.IsDone : !t.InBacklog && t.Column == column);
+            var tasks = Hub.LiveTasks.Where(t => Matches(t, boards)).Where(t => column == Backlog ? t.InBacklog && !t.IsDone : column == 2 ? t.IsDone : !t.InBacklog && t.Column == column);
             var ordered = (column == 2 ? tasks.OrderByDescending(t => t.CompletedAt) : tasks.OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue)).ToList();
             counts[i].Text = ordered.Count.ToString();
             lists[i].Children.Clear();
@@ -310,6 +323,20 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
             Cursor = Cursors.Hand,
             ContextMenu = menu,
             Child = stack,
+            AllowDrop = true,
+        };
+        // 檔案拖到卡片上變成附件；拖任務時交給外層的欄位處理
+        card.DragOver += (_, e) =>
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            e.Effects = DragDropEffects.Copy;
+            e.Handled = true;
+        };
+        card.Drop += (_, e) =>
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+            e.Handled = true;
+            Dispatcher.BeginInvoke(() => TaskFiles.Add(Window.GetWindow(this), task, files)); // 先讓拖放結束，出錯時的對話框才不會卡住來源程式
         };
         System.Windows.Automation.AutomationProperties.SetName(card, task.Title);
         // 點一下開白板，拖曳換欄
@@ -348,9 +375,12 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
     ContextMenu BuildMenu(TodoTask task)
     {
         var menu = Ui.Menu();
-        Intake.AddOpenItem(menu, new MenuItem { Foreground = Ui.Res("Text"), Icon = Ui.Glyph("\uE8A7") }, () => task.Note);
+        Intake.AddOpenItem(menu, new MenuItem { Foreground = Ui.Res("Text"), Icon = Ui.Glyph("\uE8A7") }, () => task.SourceUrl.Length > 0 ? task.SourceUrl : task.Note);
         menu.Item("開啟白板", "\uF003", () => WorkspaceWindow.OpenTask(task));
         menu.Item("編輯", "\uE70F", () => Edit(task, "編輯任務", "儲存"));
+        TaskFiles.AddMenu(menu, task, () => Window.GetWindow(this), Ui.Glyph("\uE723"));
+        var focus = Pomodoro.MenuFor(task);
+        if (!task.IsDone) menu.Item(focus.Text, "\uE916", focus.Act);
         menu.Items.Add(new Separator());
         foreach (var (column, name, _) in Columns)
             if (column != (task.InBacklog && !task.IsDone ? Backlog : task.Column))
@@ -367,7 +397,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
 
     internal static void Move(TodoTask task, int column)
     {
-        task.InBacklog = column == Backlog;
+        (task.InBacklog, task.InInbox) = (column == Backlog, false);
         task.SetColumn(Math.Max(0, column));
         Hub.Commit(ChangeSource.Tasks);
     }
@@ -379,11 +409,12 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
     }
 
     // 新任務與編輯共用；標題空白就當作取消。
-    void Edit(TodoTask task, string heading, string okText)
+    internal void Edit(TodoTask task, string heading, string okText)
     {
         var title = new TextBox { Text = task.Title, Margin = new Thickness(0, 0, 0, 14) };
         var note = new TextBox { Text = task.Note, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 176, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var left = new StackPanel { Children = { Dialogs.Text("標題", 6), title, Dialogs.Text("備註", 6), note } };
+        List<string> files = [.. task.Attachments]; // 按了儲存才算數
+        var left = new StackPanel { Children = { Dialogs.Text("標題", 6), title, Dialogs.Text("備註", 6), note, TaskFiles.Editor(files) } };
 
         var calendar = new Calendar { SelectedDate = task.DueDate?.Date, DisplayDate = task.DueDate ?? DateTime.Today, FirstDayOfWeek = DayOfWeek.Monday };
         calendar.PreviewMouseUp += (_, _) => { if (Mouse.Captured is System.Windows.Controls.Primitives.CalendarItem) Mouse.Capture(null); }; // Calendar 會抓著滑鼠不放，下一次點擊會失效
@@ -404,6 +435,7 @@ sealed class KanbanView : UserControl, IWorkspaceTabView
         if (title.Text.Trim() is not { Length: > 0 } text) return;
         task.Title = text;
         task.Note = note.Text.Trim();
+        task.Attachments = files;
         task.DueDate = calendar.SelectedDate ?? (time.SelectedValue != null ? DateTime.Today : null); // 只選時間就是今天
         task.SetRepeat(Repeats.Keys[repeat.SelectedIndex]);
         if (task.DueDate != null) task.DueTime = (TimeSpan?)time.SelectedValue;

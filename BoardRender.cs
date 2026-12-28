@@ -32,6 +32,7 @@ sealed partial class CanvasBoardView
         UpdateSelectionAndAnchors();
         emptyHint.Visibility = board.Nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (backlogDrawer.Visibility == Visibility.Visible) RenderBacklogDrawer();
+        RefreshMap();
     }
 
     void AddNodeVisual(BoardNode node)
@@ -78,13 +79,19 @@ sealed partial class CanvasBoardView
             var p2 = GetAnchorPoint(resolvedTo, edge.ToAnchor);
             var highlighted = selection.Contains(edge.FromId) || selection.Contains(edge.ToId)
                 || selection.Contains(resolvedFrom.Id) || selection.Contains(resolvedTo.Id);
-            var path = CreateBezierPath(p1, edge.FromAnchor, p2, edge.ToAnchor, isPreview: false, highlighted: highlighted);
+            var (c1, c2) = GetBezierControls(p1, edge.FromAnchor, p2, edge.ToAnchor);
+            var stroke = ResolveEdgeBrush(edge.Color, isPreview: false, highlighted: highlighted);
+            var thickness = highlighted ? 2.2 : 1.7;
+            var path = CreateBezierPath(p1, edge.FromAnchor, p2, edge.ToAnchor, isPreview: false, highlighted: highlighted, style: edge.Style, color: edge.Color);
             path.Cursor = Cursors.Hand;
-            path.ToolTip = "按右鍵可以插入節點、反轉或斷開";
+            path.ToolTip = "按右鍵可以調整樣式、插入節點、反轉或斷開";
 
             var menu = Ui.Menu();
             menu.Item("在中間插入任務", "\uE710", () => InsertOnEdge(edge, p1 + (p2 - p1) / 2));
             menu.Item("反轉方向", "\uE8AB", () => ReverseEdge(edge));
+            menu.Item("編輯標籤", "\uE8AC", () => EditEdgeLabel(edge));
+            menu.Items.Add(new Separator());
+            AddEdgeStyleMenu(menu, edge);
             menu.Items.Add(new Separator());
             menu.Item("斷開連線", "\uE8CD", () =>
             {
@@ -96,7 +103,100 @@ sealed partial class CanvasBoardView
             path.ContextMenu = menu;
 
             edgeLayer.Children.Add(path);
+
+            // 繪製箭頭（預設 end 單向；both 雙向；none 無箭頭）
+            var arrowMode = string.IsNullOrEmpty(edge.Arrow) ? "end" : edge.Arrow;
+            if (arrowMode is "end" or "both")
+                edgeLayer.Children.Add(BuildArrowHead(p2, p2 - c2, stroke, thickness));
+            if (arrowMode == "both")
+                edgeLayer.Children.Add(BuildArrowHead(p1, p1 - c1, stroke, thickness));
+
+            // 繪製連線標籤膠囊（位於貝茲曲線中點 t = 0.5）
+            if (!string.IsNullOrWhiteSpace(edge.Label))
+            {
+                var mid = BezierPoint(p1, c1, c2, p2, 0.5);
+                var badge = new Border
+                {
+                    Background = Ui.Res("WsFloatBg"),
+                    BorderBrush = stroke,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    IsHitTestVisible = false,
+                    Child = new TextBlock
+                    {
+                        Text = edge.Label,
+                        FontSize = 10.5,
+                        Foreground = Ui.Res("Text"),
+                    },
+                };
+                badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Canvas.SetLeft(badge, mid.X - badge.DesiredSize.Width / 2);
+                Canvas.SetTop(badge, mid.Y - badge.DesiredSize.Height / 2);
+                edgeLayer.Children.Add(badge);
+            }
         }
+    }
+
+    static (Point C1, Point C2) GetBezierControls(Point start, string fromAnchor, Point end, string toAnchor)
+    {
+        var dist = Math.Max(52, Math.Min(190, (end - start).Length * 0.45));
+        Vector Offset(string a) => a switch
+        {
+            "top" => new Vector(0, -dist),
+            "bottom" => new Vector(0, dist),
+            "left" => new Vector(-dist, 0),
+            _ => new Vector(dist, 0),
+        };
+        return (start + Offset(fromAnchor), end + Offset(toAnchor));
+    }
+
+    static Point BezierPoint(Point p0, Point p1, Point p2, Point p3, double t)
+    {
+        var u = 1 - t;
+        var x = u * u * u * p0.X + 3 * u * u * t * p1.X + 3 * u * t * t * p2.X + t * t * t * p3.X;
+        var y = u * u * u * p0.Y + 3 * u * u * t * p1.Y + 3 * u * t * t * p2.Y + t * t * t * p3.Y;
+        return new Point(x, y);
+    }
+
+    static Brush ResolveEdgeBrush(string? colorTag, bool isPreview, bool highlighted)
+    {
+        if (isPreview) return Ui.Res("Accent");
+        if (!string.IsNullOrEmpty(colorTag))
+        {
+            var border = ResolveGroupColors(colorTag).Border.Clone();
+            border.Opacity = highlighted ? 1.0 : 0.9;
+            border.Freeze();
+            return border;
+        }
+        return Ui.Res(highlighted ? "Accent" : "OutlineVariant");
+    }
+
+    static DoubleCollection? ResolveEdgeDash(string? style, bool isPreview)
+    {
+        if (isPreview) return new DoubleCollection([5, 4]);
+        return style switch
+        {
+            "dashed" => new DoubleCollection([6, 4]),
+            "dotted" => new DoubleCollection([2, 3]),
+            _ => null,
+        };
+    }
+
+    static Polygon BuildArrowHead(Point tip, Vector dir, Brush fill, double thickness)
+    {
+        if (dir.Length < 0.001) dir = new Vector(1, 0);
+        dir.Normalize();
+        var perp = new Vector(-dir.Y, dir.X);
+        var len = 9.0 + thickness;
+        var halfWidth = 4.2 + thickness * 0.45;
+        var back = tip - dir * len;
+        return new Polygon
+        {
+            Points = [tip, back + perp * halfWidth, back - perp * halfWidth],
+            Fill = fill,
+            IsHitTestVisible = false,
+        };
     }
 
     static Point GetAnchorPoint(BoardNode n, string anchor) => GetAnchorPointForRect(GetNodeDisplayRect(n), anchor);
@@ -109,18 +209,9 @@ sealed partial class CanvasBoardView
         _ => "left",
     };
 
-    Path CreateBezierPath(Point start, string fromAnchor, Point end, string toAnchor, bool isPreview, bool highlighted = false)
+    Path CreateBezierPath(Point start, string fromAnchor, Point end, string toAnchor, bool isPreview, bool highlighted = false, string? style = null, string? color = null)
     {
-        var dist = Math.Max(52, Math.Min(190, (end - start).Length * 0.45));
-        Vector Offset(string a) => a switch
-        {
-            "top" => new Vector(0, -dist),
-            "bottom" => new Vector(0, dist),
-            "left" => new Vector(-dist, 0),
-            _ => new Vector(dist, 0),
-        };
-        var c1 = start + Offset(fromAnchor);
-        var c2 = end + Offset(toAnchor);
+        var (c1, c2) = GetBezierControls(start, fromAnchor, end, toAnchor);
 
         var fig = new PathFigure { StartPoint = start };
         fig.Segments.Add(new BezierSegment(c1, c2, end, true));
@@ -129,9 +220,10 @@ sealed partial class CanvasBoardView
         return new Path
         {
             Data = geo,
-            Stroke = Ui.Res(isPreview || highlighted ? "Accent" : "OutlineVariant"),
+            Stroke = ResolveEdgeBrush(color, isPreview, highlighted),
             StrokeThickness = isPreview ? 2.4 : highlighted ? 2.2 : 1.7,
-            StrokeDashArray = isPreview ? new DoubleCollection([5, 4]) : null,
+            StrokeDashArray = ResolveEdgeDash(style, isPreview),
+            StrokeDashCap = PenLineCap.Round,
             IsHitTestVisible = !isPreview,
         };
     }

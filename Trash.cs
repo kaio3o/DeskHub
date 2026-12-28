@@ -5,22 +5,6 @@ using System.Windows.Controls;
 
 namespace DeskHub;
 
-// 三種內容只會有一種；白板連同子白板一起放，第一塊是最上層。
-sealed class TrashItem
-{
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public DateTime DeletedAt { get; set; } = DateTime.Now;
-    public TodoTask? Task { get; set; }
-    public NoteItem? Note { get; set; }
-    public List<BoardData>? Boards { get; set; }
-    public bool Shelved { get; set; }
-
-    [JsonIgnore]
-    public string Kind => Task != null ? "任務" : Note != null ? "隨手記" : "白板";
-    [JsonIgnore]
-    public string Title => Task?.Title ?? (Note != null ? $"{Note.Title} {Note.Content}".ReplaceLineEndings(" ").Trim() : Boards?.FirstOrDefault()?.Name) ?? "";
-}
-
 // 回收桶：先存進 trash.json 才從原處拿掉，存不進去就不刪。
 static class Trash
 {
@@ -29,13 +13,20 @@ static class Trash
 
     public static bool Put(TrashItem item)
     {
+        if (TryPut(item) is not { Length: > 0 } error) return true;
+        Dialogs.Show(null, "沒有刪除", Dialogs.Text("回收桶存檔失敗，所以保留原本的內容：" + error), "知道了", cancel: false);
+        return false;
+    }
+
+    // 回傳空字串代表已存進回收桶，否則是原因。
+    internal static string TryPut(TrashItem item)
+    {
         Hub.Trash.Add(item);
-        try { Hub.SaveTrash(); return true; }
+        try { Hub.SaveTrash(); return ""; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Hub.Trash.Remove(item);
-            Dialogs.Show(null, "沒有刪除", Dialogs.Text("回收桶存檔失敗，所以保留原本的內容：" + e.Message), "知道了", cancel: false);
-            return false;
+            return e.Message;
         }
     }
 

@@ -111,6 +111,48 @@
         </WrapPanel>
         <TextBlock x:Name="McpHint" Foreground="{DynamicResource Subtle}" FontSize="12" TextWrapping="Wrap"
                    Text="指令貼到終端機執行；JSON 貼進 Claude Desktop、Cursor 或 Antigravity 的 MCP 設定檔。"/>
+        <DockPanel Margin="0,10,0,0" LastChildFill="False">
+          <TextBlock x:Name="AiUndoStatus" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+          <Button x:Name="AiUndoBtn" DockPanel.Dock="Right" Content="復原 AI 操作" Click="UndoAiClick" MinHeight="28" Padding="10,2" Margin="8,0,0,0"/>
+        </DockPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- 瀏覽器書籤按鈕（N17） -->
+    <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+            BorderThickness="1" CornerRadius="{DynamicResource CardCornerRadius}" Padding="14,12" Margin="0,10,0,0">
+      <StackPanel>
+        <DockPanel>
+          <CheckBox x:Name="BookmarkletEnabledBox" DockPanel.Dock="Right" Content="啟用" Click="BookmarkletToggleClick" VerticalAlignment="Center"/>
+          <TextBlock Text="瀏覽器書籤按鈕（送入收件匣）" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+        </DockPanel>
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+          <Ellipse x:Name="BookmarkletDot" Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center"/>
+          <TextBlock x:Name="BookmarkletStatus" Foreground="{DynamicResource Subtle}" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"/>
+        </StackPanel>
+        <WrapPanel Margin="0,8,0,0">
+          <Button Content="複製書籤程式碼" Click="CopyBookmarkletClick" MinHeight="28" Padding="10,2" Margin="0,0,6,6"
+                  ToolTip="在瀏覽器新增書籤，將網址欄位貼成這段程式碼"/>
+          <Button Content="重新產生 Token" Click="RegenBookmarkletTokenClick" MinHeight="28" Padding="10,2" Margin="0,0,0,6"
+                  ToolTip="更換安全 Token 後，需要重新複製書籤程式碼"/>
+        </WrapPanel>
+        <TextBlock x:Name="BookmarkletHint" Foreground="{DynamicResource Subtle}" FontSize="12" TextWrapping="Wrap"
+                   Text="在瀏覽器新增書籤並將網址貼上複製的程式碼，點擊即可把目前分頁的標題、網址和選取的文字送到 DeskHub 收件匣（僅綁定 127.0.0.1）。"/>
+      </StackPanel>
+    </Border>
+
+    <!-- 定期匯入收件匣 -->
+    <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+            BorderThickness="1" CornerRadius="{DynamicResource CardCornerRadius}" Padding="14,12" Margin="0,10,0,0">
+      <StackPanel>
+        <DockPanel>
+          <Button x:Name="ImportNowBtn" DockPanel.Dock="Right" Content="立即檢查" Click="ImportNowClick" MinHeight="26" Padding="10,2"/>
+          <TextBlock Text="定期匯入收件匣（每 10 分鐘，只讀取）" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+        </DockPanel>
+        <CheckBox x:Name="TasksImportBox" Content="Google Tasks：手機記下的待辦（第一次勾選要重新授權）" Click="TasksImportClick" Margin="0,10,0,0"/>
+        <TextBlock x:Name="TasksImportStatus" Foreground="{DynamicResource Subtle}" FontSize="12" TextWrapping="Wrap" Margin="22,4,0,0"/>
+        <CheckBox x:Name="GitHubImportBox" Content="GitHub：指派給我的 issue（要先安裝並登入 GitHub CLI）" Click="GitHubImportClick" Margin="0,8,0,0"/>
+        <TextBlock x:Name="GitHubImportStatus" Foreground="{DynamicResource Subtle}" FontSize="12" TextWrapping="Wrap" Margin="22,4,0,0"/>
       </StackPanel>
     </Border>
 
@@ -125,6 +167,7 @@
             <Button DockPanel.Dock="Right" Content="測試" Click="TestNotifyClick" MinHeight="26" Padding="10,2"/>
             <CheckBox x:Name="NotifyBox" Content="右下角提醒：行程與任務前 10 分鐘、每天 9 點後的截止任務" Click="OptionClick" VerticalAlignment="Center"/>
           </DockPanel>
+          <CheckBox x:Name="DailyPlanBox" Content="每日規劃：早上挑 3 件事，晚上 9 點整理沒做完的（要開著右下角提醒）" Click="OptionClick" Margin="0,8,0,0"/>
           <DockPanel Margin="0,8,0,0">
             <ComboBox x:Name="HotkeyBox" DockPanel.Dock="Right" Width="170" SelectionChanged="HotkeyChanged" AutomationProperties.Name="快速記錄熱鍵"/>
             <TextBlock Text="快速記錄熱鍵（在任何程式都能用）" VerticalAlignment="Center"/>

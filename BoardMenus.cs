@@ -55,6 +55,11 @@ sealed partial class CanvasBoardView
             RenameCurrentBoard();
         });
         menu.Item("建立副本", "\uF413", () => DuplicateBoard(entry));
+        AddExportMenu(menu, () =>
+        {
+            SwitchToTopBoard(entry);
+            return board.Id == entry.Id;
+        });
         if (at > 0) menu.Item("往左移", "\uE72B", () => SwapTabs(entry, tabs[at - 1]));
         if (at < tabs.Count - 1) menu.Item("往右移", "\uE72A", () => SwapTabs(entry, tabs[at + 1]));
         if (entry.Shelved) menu.Item("放回分頁列", "\uE7B8", () => ShelveBoard(entry, false));
@@ -228,6 +233,7 @@ sealed partial class CanvasBoardView
         var done = task?.IsDone ?? node.Done;
         menu.Item(done ? "標記為未完成" : "標記為完成", done ? "\uE7A7" : "\uE73E", () => SetDone(!done));
         if (task == null) return;
+        TaskFiles.AddMenu(menu, task, () => Window.GetWindow(this), Ui.Glyph("\uE723"));
         var due = menu.Item("截止日", "\uE787", () => { });
         due.Item("今天", "\uE8BF", () => SetDue(DateTime.Today));
         due.Item("明天", "\uE8BF", () => SetDue(DateTime.Today.AddDays(1)));
@@ -241,7 +247,7 @@ sealed partial class CanvasBoardView
         const int Shown = 10;
         list.Items.Clear();
         var here = board.Nodes.Select(n => n.LinkedTaskId).ToHashSet();
-        var tasks = Hub.Tasks.Where(t => !t.IsDone && !here.Contains(t.Id)).OrderByDescending(t => t.InBacklog).ToList();
+        var tasks = Hub.LiveTasks.Where(t => !t.IsDone && !here.Contains(t.Id)).OrderByDescending(t => t.InBacklog).ToList();
         foreach (var task in tasks.Take(Shown)) list.Item(task.Title, "\uE73A", () => AddOrFocusTaskNode(task, at()));
         if (tasks.Count > Shown) list.Item($"全部 {tasks.Count} 個…", "\uE8FD", () => { if (backlogDrawer.Visibility != Visibility.Visible) ToggleBacklog(); });
         list.Visibility = tasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -257,15 +263,135 @@ sealed partial class CanvasBoardView
         SetStatus($"已反轉方向，現在「{TaskOf(to)?.Title ?? to.Title}」是下游。");
     }
 
+    void EditEdgeLabel(BoardEdge edge)
+    {
+        var text = PromptText("連線標籤（留空清除）", edge.Label, "儲存");
+        if (text == null) return;
+        edge.Label = text.Trim();
+        SaveBoard();
+        RenderEdges();
+    }
+
+    void AddEdgeStyleMenu(ContextMenu menu, BoardEdge edge)
+    {
+        var curStyle = string.IsNullOrEmpty(edge.Style) ? "solid" : edge.Style;
+        var lineMenu = menu.Item("線型", "\uE76E", () => { });
+        foreach (var (key, label) in new[] { ("solid", "實線"), ("dashed", "虛線"), ("dotted", "點線") })
+        {
+            lineMenu.Item(key == curStyle ? $"{label}（目前）" : label, "", () =>
+            {
+                edge.Style = key;
+                SaveBoard();
+                RenderEdges();
+            });
+        }
+
+        var curArrow = string.IsNullOrEmpty(edge.Arrow) ? "end" : edge.Arrow;
+        var arrowMenu = menu.Item("箭頭", "\uE72A", () => { });
+        foreach (var (key, label) in new[] { ("end", "單向箭頭"), ("both", "雙向箭頭"), ("none", "無箭頭") })
+        {
+            arrowMenu.Item(key == curArrow ? $"{label}（目前）" : label, "", () =>
+            {
+                edge.Arrow = key;
+                SaveBoard();
+                RenderEdges();
+            });
+        }
+
+        var colorMenu = menu.Item("顏色", "\uE790", () => { });
+        foreach (var (key, label, _, _, _, _) in GroupColorTags)
+        {
+            var item = colorMenu.Item(key == edge.Color ? $"{label}（目前）" : label, "", () =>
+            {
+                edge.Color = key;
+                SaveBoard();
+                RenderEdges();
+            });
+            var swatch = ResolveGroupColors(key).Border.Clone();
+            swatch.Opacity = 1;
+            item.Icon = new Ellipse { Width = 12, Height = 12, Fill = swatch };
+        }
+    }
+
     void InsertOnEdge(BoardEdge edge, Point middle)
     {
         var node = AddNode("task", "新任務", middle);
         board.Edges.Remove(edge);
-        board.Edges.Add(new BoardEdge { FromId = edge.FromId, ToId = node.Id, FromAnchor = edge.FromAnchor, ToAnchor = InferOppositeAnchor(edge.FromAnchor) });
-        board.Edges.Add(new BoardEdge { FromId = node.Id, ToId = edge.ToId, FromAnchor = InferOppositeAnchor(edge.ToAnchor), ToAnchor = edge.ToAnchor });
+        board.Edges.Add(new BoardEdge { FromId = edge.FromId, ToId = node.Id, FromAnchor = edge.FromAnchor, ToAnchor = InferOppositeAnchor(edge.FromAnchor), Style = edge.Style, Arrow = edge.Arrow, Color = edge.Color });
+        board.Edges.Add(new BoardEdge { FromId = node.Id, ToId = edge.ToId, FromAnchor = InferOppositeAnchor(edge.ToAnchor), ToAnchor = edge.ToAnchor, Style = edge.Style, Arrow = edge.Arrow, Color = edge.Color });
         SaveBoard();
         RenderBoard();
         SetStatus("已在中間插入任務，雙擊可以改名。");
+    }
+
+    #endregion
+
+    #region 白板模板
+
+    void FillTemplateMenu(MenuItem parent, Func<Point> at)
+    {
+        parent.Items.Clear();
+        foreach (var tpl in BoardTemplates.All)
+        {
+            var item = parent.Item(tpl.Name, tpl.Glyph, () => ApplyTemplate(tpl, at()));
+            item.ToolTip = tpl.Description;
+        }
+    }
+
+    void OpenTemplateMenu(FrameworkElement target)
+    {
+        var menu = Ui.Menu("套用模板");
+        var center = ScreenToCanvas(new Point(Math.Max(260, viewport.ActualWidth / 2), Math.Max(180, viewport.ActualHeight / 2)));
+        foreach (var tpl in BoardTemplates.All)
+        {
+            var item = menu.Item(tpl.Name, tpl.Glyph, () => ApplyTemplate(tpl, center));
+            item.ToolTip = tpl.Description;
+        }
+        menu.PlacementTarget = target;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+        menu.IsOpen = true;
+    }
+
+    void ApplyTemplate(BoardTemplate tpl, Point origin)
+    {
+        if (board.Unread) { SetStatus(UnreadText); return; }
+
+        if (tpl.Id == "blank")
+        {
+            if (board.Nodes.Count == 0 && board.Edges.Count == 0)
+            {
+                SetStatus("目前已經是空白白板。");
+                return;
+            }
+            if (!Dialogs.Confirm(Window.GetWindow(this), "清空目前白板？", "所有節點與連線會從畫布移除（可按 Ctrl+Z 復原，連動的任務會留在待辦裡）。", "清空"))
+                return;
+            board.Nodes.Clear();
+            board.Edges.Clear();
+            selection.Clear();
+            SaveBoard();
+            RenderBoard();
+            SetStatus("已清空畫布，按 Ctrl+Z 可以復原。");
+            return;
+        }
+
+        var (nodes, edges) = tpl.Build(origin);
+        if (nodes.Count == 0) return;
+
+        // 原本已有內容時，若直接疊在中心會互相重疊，先往下挪開
+        var bounds = nodes.Select(n => new Rect(n.X, n.Y, n.Width, n.Height)).Aggregate(Rect.Union);
+        double shiftY = 0;
+        while (board.Nodes.Any(n => new Rect(n.X, n.Y, n.Width, n.Height).IntersectsWith(new Rect(bounds.X, bounds.Y + shiftY, bounds.Width, bounds.Height))))
+            shiftY += 60;
+        if (shiftY > 0)
+            foreach (var n in nodes) n.Y += shiftY;
+
+        board.Nodes.AddRange(nodes);
+        board.Edges.AddRange(edges);
+        selection.Clear();
+        selection.UnionWith(nodes.Select(n => n.Id));
+        SaveBoard();
+        RenderBoard();
+        SetStatus($"已套用「{tpl.Name}」模板，按 Ctrl+Z 可以復原。");
     }
 
     #endregion

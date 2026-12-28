@@ -3,34 +3,6 @@ using System.Text.RegularExpressions;
 
 namespace DeskHub;
 
-class GoogleEvent
-{
-    public string Id { get; set; } = "";
-    public string CalendarId { get; set; } = "primary";
-    public string ColorHex { get; set; } = "";
-    public string Title { get; set; } = "";
-    public string Description { get; set; } = "";
-    public DateTime Start { get; set; }
-    public DateTime End { get; set; }
-    public bool IsAllDay { get; set; }
-    public string HtmlLink { get; set; } = "";
-    public string Location { get; set; } = "";
-    public string MeetingUrl { get; set; } = "";
-    public string? DeskHubTaskId { get; set; }
-
-    [JsonIgnore]
-    public string TimeLabel => IsAllDay ? "全天" : Start.ToString("HH:mm");
-
-    public bool OccursOn(DateTime day)
-    {
-        var d = day.Date;
-        if (IsAllDay)
-            return d >= Start.Date && d < End.Date;
-        var endDate = End > Start && End.TimeOfDay == TimeSpan.Zero ? End.Date.AddDays(-1) : End.Date;
-        return d >= Start.Date && d <= endDate;
-    }
-}
-
 static class NaturalDateParser
 {
     static readonly Dictionary<string, DayOfWeek> DayMap = new()

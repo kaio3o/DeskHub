@@ -66,13 +66,44 @@ static class Router
     {
         readonly Lazy<JsonStore<List<TodoTask>>> tasks = new(() => new(Path.Combine(DataDir.Dir, "todo.json")));
         readonly Lazy<JsonStore<List<NoteItem>>> notes = new(() => new(Path.Combine(DataDir.Dir, "notes.json")));
+        readonly Lazy<ActionUndoStore> undoStore = new(ActionUndoStore.Default);
 
         public List<TodoTask> Tasks => tasks.Value.Value;
         public List<NoteItem> Notes => notes.Value.Value;
+        public ActionUndoStore UndoStore => undoStore.Value;
         public string? Warning => (tasks.IsValueCreated ? tasks.Value.Warning : null) ?? (notes.IsValueCreated ? notes.Value.Warning : null);
         public List<BoardIndexEntry> BoardIndex() => BoardFiles.ReadIndex();
         public BoardData? ReadBoard(string id) => BoardFiles.ReadBoard(id);
         public void SaveBoard(BoardData board) => BoardFiles.SaveBoard(board, BoardFiles.ReadIndex());
+
+        public IEnumerable<GoogleEvent> EventsOn(DateTime day)
+        {
+            var settings = ReadSettings();
+            if ((bool?)settings["GoogleShowEvents"] == false) return [];
+            var visible = (settings["GoogleVisibleCalendarIds"] as JsonArray ?? []).Select(x => (string)x!).ToHashSet();
+            return Store<GoogleEvent>("gcal_cache.json").Value.Where(e => e.OccursOn(day) && e.ShownIn(visible)).OrderBy(e => !e.IsAllDay).ThenBy(e => e.Start.TimeOfDay);
+        }
+
+        static JsonStore<List<T>> Store<T>(string file) => new(Path.Combine(DataDir.Dir, file));
+
+        public void PutInTrash(TrashItem item)
+        {
+            var trash = Store<TrashItem>("trash.json");
+            trash.Value.Add(item);
+            trash.Save();
+            if (item.Task is not { GoogleEventId.Length: > 0 } task) return;
+            // DeskHub 下次開啟時會移除對應的 Google 行程，和在程式裡刪除一樣
+            var calendar = string.IsNullOrEmpty(task.GoogleCalendarId) ? (string?)ReadSettings()["GoogleCalendarId"] ?? "primary" : task.GoogleCalendarId;
+            var deletes = Store<PendingGoogleDelete>("gcal_deletes.json");
+            deletes.Value.Add(new(calendar, task.GoogleEventId));
+            deletes.Save();
+        }
+
+        public void TakeFromTrash(HashSet<string> ids)
+        {
+            var trash = Store<TrashItem>("trash.json");
+            if (trash.Value.RemoveAll(x => ids.Contains(x.Task?.Id ?? x.Note?.Id ?? "")) > 0) trash.Save();
+        }
 
         // 任務先存：隨手記轉任務中途出事時只會重複，不會遺失。
         public void Commit(bool tasks, bool notes)

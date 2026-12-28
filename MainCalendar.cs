@@ -20,7 +20,7 @@ public partial class MainWindow
         var marks = new List<DayMark>();
         foreach (var ev in Hub.EventsOn(day))
             marks.Add(new DayMark(Palette.Event(ev), "行程", ev.IsAllDay ? "全天" : $"{ev.Start:HH:mm}-{ev.End:HH:mm}", ev.Title, 0));
-        foreach (var t in Hub.Tasks.Where(t => t.DueDate?.Date == day))
+        foreach (var t in Hub.LiveTasks.Where(t => t.DueDate?.Date == day))
         {
             var (color, kind, order) = t.IsDone ? ("Green", "已完成", 4)
                 : t.IsOverdue ? ("Error", "逾期", 1)

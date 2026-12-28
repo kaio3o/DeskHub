@@ -66,6 +66,11 @@ public partial class MainWindow : Window
             if (source is ChangeSource.Notes or ChangeSource.Unknown && editingNoteId == null) RenderNotes();
         };
         GoogleCalendarService.StateChanged += RenderGooglePill;
+        Pomodoro.Changed += () =>
+        {
+            FocusPill.Visibility = Pomodoro.Running ? Visibility.Visible : Visibility.Collapsed;
+            FocusText.Text = Pomodoro.Label;
+        };
         Render();
         RenderNotes();
         ShowHint(null);

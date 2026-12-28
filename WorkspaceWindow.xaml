@@ -59,6 +59,8 @@
               <RadioButton Style="{StaticResource WsNav}" Tag="&#xE762;" Content="任務看板" Click="NavClick"/>
               <RadioButton Style="{StaticResource WsNav}" Tag="&#xE932;" Content="專案白板" Click="NavClick"/>
               <RadioButton Style="{StaticResource WsNav}" Tag="&#xE70B;" Content="隨手記" Click="NavClick"/>
+              <RadioButton Style="{StaticResource WsNav}" Tag="&#xE8C8;" Content="收件匣" Click="NavClick"/>
+              <RadioButton Style="{StaticResource WsNav}" Tag="&#xE9D2;" Content="每週回顧" Click="NavClick"/>
             </StackPanel>
           </Grid>
 

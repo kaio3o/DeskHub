@@ -90,7 +90,7 @@ sealed partial class CanvasBoardView
         ("Ctrl+G", "成組，加 Shift 解散群組"), ("Ctrl+B", "收進新的子白板"), ("拖到任務卡片上", "收進它的子白板"),
         ("Ctrl+Z／Ctrl+Y", "復原、重做"), ("方向鍵", "微調位置，加 Shift 移動更多"), ("F2", "編輯節點"),
         ("Alt+A／H／D", "靠左、水平置中、靠右"), ("Alt+W／V／S", "靠上、垂直置中、靠下"), ("Alt+Shift+H／V", "水平、垂直均分間距"),
-        ("Ctrl+0", "回到原點與 100%"), ("Ctrl++／−", "放大、縮小"), ("Space 或中鍵拖曳", "移動畫布"),
+        ("Ctrl+1～6", "切換工作站頁面"), ("Ctrl+9", "顯示整塊白板"), ("Ctrl+0", "回到原點與 100%"), ("Ctrl++／−", "放大、縮小"), ("Space 或中鍵拖曳", "移動畫布"),
     ];
 
     readonly HashSet<string> selection = [];
@@ -190,6 +190,7 @@ sealed partial class CanvasBoardView
             (ModifierKeys.Control, Key.Z) => () => Travel(undo, redo, "沒有可以復原的動作。"),
             (ModifierKeys.Control, Key.Y) or (ModifierKeys.Control | ModifierKeys.Shift, Key.Z) => () => Travel(redo, undo, "沒有可以重做的動作。"),
             (ModifierKeys.Control, Key.D0 or Key.NumPad0) => ResetViewport,
+            (ModifierKeys.Control, Key.D9 or Key.NumPad9) => FitView,
             (ModifierKeys.Control, Key.OemPlus or Key.Add) => () => ZoomByStep(1.25),
             (ModifierKeys.Control, Key.OemMinus or Key.Subtract) => () => ZoomByStep(1 / 1.25),
             (ModifierKeys.None, Key.Delete) => DeleteSelection,
@@ -247,6 +248,7 @@ sealed partial class CanvasBoardView
             RepositionAnchorGroup(node);
         }
         RenderEdges();
+        RefreshMap();
     }
 
     void SelectAll()
@@ -561,6 +563,17 @@ sealed partial class CanvasBoardView
         }
         // 視窗可能才剛開，等排好版才知道畫面中央在哪
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () => AddOrFocusTaskNode(task));
+    }
+
+    // 搜尋結果：打開那塊白板，有節點就移過去。
+    public void ShowNode(string boardId, string? nodeId)
+    {
+        ShowBoard(boardId);
+        if (board.Id != boardId || nodeId == null) return;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+        {
+            if (board.Nodes.FirstOrDefault(n => n.Id == nodeId) is { } node) FocusNode(node);
+        });
     }
 
     string? ChooseBoardFor(TodoTask task)

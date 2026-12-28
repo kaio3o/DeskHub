@@ -25,6 +25,8 @@ static class GoogleCalendarService
     const string TokenEndpoint = "https://oauth2.googleapis.com/token";
     const string CalendarBase = "https://www.googleapis.com/calendar/v3";
     const string Scope = "https://www.googleapis.com/auth/calendar";
+    const string TasksScope = "https://www.googleapis.com/auth/tasks.readonly";
+    const string TasksBase = "https://tasks.googleapis.com/tasks/v1";
 
     static readonly string TokenPath = Path.Combine(Settings.Dir, "google_auth.dat");
     static HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
@@ -40,6 +42,8 @@ static class GoogleCalendarService
     public static bool IsSyncing { get; private set; }
     public static string LastError { get; private set; } = "";
     public static bool NeedsReconnect { get; private set; } // 憑證失效，重試沒有用，要重新授權
+    public static bool CanReadTasks => tokens?.Scope.Contains(TasksScope) == true;
+    public static string TasksStatus { get; private set; } = "";
     public static event Action? StateChanged;
 
     class TokenData
@@ -48,6 +52,7 @@ static class GoogleCalendarService
         public string RefreshToken { get; set; } = "";
         public DateTime ExpiresAtUtc { get; set; }
         public string AccountEmail { get; set; } = "";
+        public string Scope { get; set; } = "";
     }
 
     static GoogleCalendarService()
@@ -59,7 +64,7 @@ static class GoogleCalendarService
     internal static void UseForTest(HttpMessageHandler google)
     {
         Http = new HttpClient(google);
-        tokens = new TokenData { AccessToken = "t", RefreshToken = "r", ExpiresAtUtc = DateTime.UtcNow.AddHours(1) };
+        tokens = new TokenData { AccessToken = "t", RefreshToken = "r", ExpiresAtUtc = DateTime.UtcNow.AddHours(1), Scope = TasksScope };
     }
 
     static async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct = default)
@@ -110,7 +115,7 @@ static class GoogleCalendarService
                 $"client_id={Uri.EscapeDataString(clientId)}" +
                 $"&redirect_uri={Uri.EscapeDataString(redirectUri)}" +
                 $"&response_type=code" +
-                $"&scope={Uri.EscapeDataString(Scope)}" +
+                $"&scope={Uri.EscapeDataString(Settings.Current.GoogleTasksImport ? $"{Scope} {TasksScope}" : Scope)}" +
                 $"&code_challenge={Uri.EscapeDataString(challenge)}" +
                 $"&code_challenge_method=S256" +
                 $"&state={Uri.EscapeDataString(state)}" +
@@ -150,6 +155,7 @@ static class GoogleCalendarService
                 AccessToken = access,
                 RefreshToken = refresh,
                 ExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(60, expiresIn - 60)),
+                Scope = root.TryGetProperty("scope", out var granted) ? granted.GetString() ?? "" : "", // 使用者可以在授權頁取消其中一項
             };
 
             var calendars = await GetCalendarsAsync(ct);
@@ -157,7 +163,8 @@ static class GoogleCalendarService
             if (primary != null)
             {
                 tokens.AccountEmail = primary.Id;
-                Settings.Current.GoogleCalendarId = primary.Primary ? "primary" : primary.Id;
+                if (!calendars.Any(c => c.CanWrite && c.Id == Settings.Current.GoogleCalendarId)) // 重新授權時保留原本選的日曆
+                    Settings.Current.GoogleCalendarId = primary.Primary ? "primary" : primary.Id;
             }
             if (Settings.Current.GoogleVisibleCalendarIds.Count == 0)
             {
@@ -287,6 +294,7 @@ static class GoogleCalendarService
                 await PullEventsAsync(access, cachedFrom, cachedTo, ct);
             else
                 Application.Current?.Dispatcher.Invoke(() => Hub.GoogleEvents.Clear());
+            if (Settings.Current.GoogleTasksImport) await ImportTasksAsync(access, ct);
 
             Settings.Current.GoogleLastSyncAt = DateTime.Now;
             Settings.Current.Save();
@@ -360,6 +368,48 @@ static class GoogleCalendarService
         }
     }
 
+    // 自己處理錯誤：Tasks 沒授權或沒啟用時，日曆照常同步。
+    static async Task ImportTasksAsync(string access, CancellationToken ct)
+    {
+        if (!CanReadTasks) { TasksStatus = "還沒授權讀取 Google Tasks，請取消勾選後再勾一次。"; return; }
+        try
+        {
+            var items = new List<ImportItem>();
+            foreach (var list in await TaskPagesAsync($"{TasksBase}/users/@me/lists?maxResults=100", access, ct))
+                foreach (var o in await TaskPagesAsync($"{TasksBase}/lists/{Uri.EscapeDataString(Text(list, "id"))}/tasks?showCompleted=false&maxResults=100", access, ct))
+                {
+                    if (Text(o, "title").Trim() is not { Length: > 0 } title || Text(o, "status") == "completed") continue;
+                    // due 只有日期有意義，時間固定是 UTC 零點；換算時區會差一天
+                    DateTime? due = DateTime.TryParseExact(Text(o, "due").Split('T')[0], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
+                    items.Add(new(Text(o, "id"), title, Text(o, "notes"), Text(o, "webViewLink"), due));
+                }
+            var added = 0;
+            Application.Current?.Dispatcher.Invoke(() => added = Imports.Add("google-tasks", items));
+            TasksStatus = $"{DateTime.Now:HH:mm} 檢查過，{items.Count} 個未完成，新增 {added} 筆。";
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException) { TasksStatus = "Google Tasks 讀取失敗：" + e.Message; }
+
+        static string Text(JsonElement o, string key) => o.TryGetProperty(key, out var v) ? v.GetString() ?? "" : "";
+    }
+
+    static async Task<List<JsonElement>> TaskPagesAsync(string url, string access, CancellationToken ct)
+    {
+        var all = new List<JsonElement>();
+        for (var page = ""; page != null;)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url + (page.Length > 0 ? $"&pageToken={Uri.EscapeDataString(page)}" : ""));
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            using var resp = await SendAsync(req, ct);
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            if (resp.StatusCode == HttpStatusCode.Forbidden) throw new InvalidOperationException("被拒絕，請確認 Google Cloud 專案已啟用 Google Tasks API。" + ExtractError(json));
+            if (!resp.IsSuccessStatusCode) throw new InvalidOperationException($"{(int)resp.StatusCode} {ExtractError(json)}");
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("items", out var items)) all.AddRange(items.EnumerateArray().Select(x => x.Clone()));
+            page = doc.RootElement.TryGetProperty("nextPageToken", out var next) ? next.GetString() : null;
+        }
+        return all;
+    }
+
     static async Task FlushPendingDeletesAsync(string access, CancellationToken ct)
     {
         List<PendingGoogleDelete> snapshot = [];
@@ -396,7 +446,7 @@ static class GoogleCalendarService
 
         foreach (var task in tasks)
         {
-            if (task.DueDate is not DateTime due)
+            if (task.InInbox || task.DueDate is not DateTime due) // 收件匣的還沒確認，不建立行程
             {
                 if (!string.IsNullOrEmpty(task.GoogleEventId))
                 {

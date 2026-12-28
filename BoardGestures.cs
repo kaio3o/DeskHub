@@ -192,9 +192,15 @@ sealed partial class CanvasBoardView
         menu.Item("新增群組", "\uE8B7", () => CreateEmptyGroup(at));
         var backlog = menu.Item("從待辦放入", "\uE8FD", () => { });
         menu.Opened += (_, _) => FillBacklogMenu(backlog, () => at);
+        var templates = menu.Item("套用模板", "\uE8A5", () => { });
+        menu.Opened += (_, _) => FillTemplateMenu(templates, () => at);
         menu.Items.Add(new Separator());
         menu.Item("貼上", "\uE77F", () => PasteFromClipboardAt(at), keys: "Ctrl+V");
         menu.Item("全選", "\uE8B3", SelectAll, keys: "Ctrl+A");
+        menu.Items.Add(new Separator());
+        AddExportMenu(menu);
+        menu.Item("匯入白板…", "\uE8B5", ImportBoard);
+        menu.Item("用文字檔畫白板…", "\uE70F", NewTextBoard);
         return menu;
     }
 

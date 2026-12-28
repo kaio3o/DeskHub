@@ -134,7 +134,7 @@ sealed class MiniCalendar : UserControl
         var dots = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
         void Dot(Brush color) => dots.Children.Add(new Ellipse { Width = 4, Height = 4, Fill = color, Margin = new Thickness(1, 0, 1, 1) });
         if (Hub.EventsOn(day).FirstOrDefault() is { } ev) Dot(Palette.Event(ev));
-        var due = Hub.Tasks.Where(t => !t.IsDone && t.DueDate?.Date == day).ToList();
+        var due = Hub.LiveTasks.Where(t => !t.IsDone && t.DueDate?.Date == day).ToList();
         if (due.Count > 0) Dot(Ui.Res(due.Any(t => t.IsOverdue) ? "Error" : "Accent"));
         if (!today) grid.Children.Add(dots);
         return MonthGridHelp.Cell(day, grid, 12, d => DayPicked?.Invoke(d));
@@ -236,7 +236,7 @@ sealed class CalendarView : UserControl, IWorkspaceTabView
 
         var items = Hub.EventsOn(day)
             .Select(ev => Line(Palette.Event(ev), ev.IsAllDay || ev.Start.Date != day ? "" : ev.Start.ToString("HH:mm"), ev.Title, false, false))
-            .Concat(Hub.Tasks.Where(t => t.DueDate?.Date == day).OrderBy(t => t.IsDone).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue)
+            .Concat(Hub.LiveTasks.Where(t => t.DueDate?.Date == day).OrderBy(t => t.IsDone).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue)
                 .Select(t => Line(Ui.Res(t.IsOverdue ? "Error" : "Accent"), t.DueClock, t.Title, true, t.IsDone)))
             .ToList();
         var shown = items.Count <= lines ? items.Count : lines - 1;

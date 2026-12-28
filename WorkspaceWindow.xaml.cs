@@ -8,7 +8,7 @@ namespace DeskHub;
 // 獨立工作站視窗：左側可拉開的側邊欄切換延後載入的分頁
 public partial class WorkspaceWindow : Window
 {
-    enum WorkspaceTab { Timeline, Kanban, Board, Sticky, Calendar } // 前四個順序同側邊欄；整月日曆從小月曆的標題進入
+    enum WorkspaceTab { Timeline, Kanban, Board, Sticky, Inbox, Review, Calendar } // 前六個順序同側邊欄；整月日曆從小月曆的標題進入
 
     static WorkspaceWindow? instance;
     static bool forceClosing;
@@ -24,6 +24,8 @@ public partial class WorkspaceWindow : Window
     CalendarView? calendarView;
     CanvasBoardView? boardView;
     StickyBoardView? stickyView;
+    InboxView? inboxView;
+    WeeklyReviewView? reviewView;
     WorkspaceTab activeTab = WorkspaceTab.Timeline;
     readonly System.Windows.Threading.DispatcherTimer savePlacementTimer = new() { Interval = TimeSpan.FromMilliseconds(450) };
 
@@ -45,6 +47,8 @@ public partial class WorkspaceWindow : Window
         else if (tab == "kanban") instance.SwitchTo(WorkspaceTab.Kanban);
         else if (tab == "calendar") instance.SwitchTo(WorkspaceTab.Calendar);
         else if (tab == "sticky") instance.SwitchTo(WorkspaceTab.Sticky);
+        else if (tab == "inbox") instance.SwitchTo(WorkspaceTab.Inbox);
+        else if (tab == "review") instance.SwitchTo(WorkspaceTab.Review);
         else if (tab == "timeline") instance.SwitchTo(WorkspaceTab.Timeline);
 
         instance.Activate();
@@ -55,6 +59,25 @@ public partial class WorkspaceWindow : Window
     {
         Open("board");
         instance?.boardView?.OpenTask(task);
+    }
+
+    internal static void EditTask(TodoTask task)
+    {
+        Open("kanban");
+        if (Hub.Tasks.Contains(task)) instance?.kanbanView?.Edit(task, "編輯任務", "儲存");
+    }
+
+    internal static void ShowNote(NoteItem note)
+    {
+        Open("sticky");
+        if (note.Archived) NoteArchive.Open(instance, note.Title.Length > 0 ? note.Title : note.Content.Split('\n')[0].Trim());
+        else instance?.stickyView?.Show(note);
+    }
+
+    internal static void ShowBoardNode(string boardId, string? nodeId)
+    {
+        Open("board");
+        instance?.boardView?.ShowNode(boardId, nodeId);
     }
 
     // 白板頁把目前的白板留在記憶體裡，從外部改同一塊時要交給它，不然下次存檔會被舊內容蓋掉。
@@ -68,6 +91,7 @@ public partial class WorkspaceWindow : Window
     }
 
     internal static void BoardListChanged() => instance?.boardView?.RenderBoardTabs();
+    internal static void BoardTextChanged() => instance?.boardView?.RenderTextBar();
 
     public static void ApplyThemeIfOpen()
     {
@@ -81,6 +105,8 @@ public partial class WorkspaceWindow : Window
             instance.calendarView,
             instance.boardView,
             instance.stickyView,
+            instance.inboxView,
+            instance.reviewView,
         })
         {
             view?.ApplyTheme();
@@ -116,6 +142,21 @@ public partial class WorkspaceWindow : Window
             MaxRestoreBtn.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
         };
 
+        PreviewKeyDown += (_, e) =>
+        {
+            if (System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.Control) return;
+            var page = e.Key is >= System.Windows.Input.Key.NumPad1 and <= System.Windows.Input.Key.NumPad9 ? e.Key - System.Windows.Input.Key.NumPad1 : e.Key - System.Windows.Input.Key.D1;
+            if (page >= 0 && page < Nav.Children.Count)
+            {
+                e.Handled = true;
+                SwitchTo((WorkspaceTab)page);
+                return;
+            }
+            if (e.Key != System.Windows.Input.Key.K) return;
+            e.Handled = true;
+            boardView?.FlushSave(); // 搜尋讀的是檔案
+            SearchPalette.Open(this);
+        };
         Hub.ChangedWithSource += OnHubChanged;
         Closing += OnWindowClosing;
         Closed += OnWindowClosed;
@@ -234,6 +275,7 @@ public partial class WorkspaceWindow : Window
     {
         var saved = Settings.Current.GetWidgetPlacement("workspace");
         if (saved == null || !OnScreen(saved)) return;
+        WindowStartupLocation = WindowStartupLocation.Manual; // 不改的話，顯示時會被 CenterScreen 搬回正中央
         Width = Math.Max(MinWidth, saved.Width);
         Height = Math.Max(MinHeight, saved.Height);
         Left = saved.Left;
@@ -247,11 +289,17 @@ public partial class WorkspaceWindow : Window
         Settings.Current.Save();
     }
 
-    static bool OnScreen(Placement p) =>
-        p.Left > SystemParameters.VirtualScreenLeft - p.Width + 80
-        && p.Left < SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 80
-        && p.Top >= SystemParameters.VirtualScreenTop
-        && p.Top < SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 40;
+    // 標題列要有一段落在某個螢幕裡才拖得回來；螢幕高低不齊時，整體範圍內也有看不到的角落。
+    bool OnScreen(Placement p)
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        return System.Windows.Forms.Screen.AllScreens.Any(s =>
+        {
+            var area = new Rect(s.WorkingArea.Left / dpi.DpiScaleX, s.WorkingArea.Top / dpi.DpiScaleY, s.WorkingArea.Width / dpi.DpiScaleX, s.WorkingArea.Height / dpi.DpiScaleY);
+            area.Intersect(new Rect(p.Left, p.Top, p.Width, 40));
+            return !area.IsEmpty && area.Width >= 80 && area.Height >= 20;
+        });
+    }
 
     void OnHubChanged(ChangeSource source)
     {
@@ -295,6 +343,16 @@ public partial class WorkspaceWindow : Window
                 if (IsVisible && activeTab == WorkspaceTab.Board) boardView.EnsureSynced();
             }
         }
+        if (inboxView != null && source is ChangeSource.Tasks or ChangeSource.Settings or ChangeSource.Unknown)
+        {
+            inboxView.MarkDirty();
+            if (IsVisible && activeTab == WorkspaceTab.Inbox) inboxView.EnsureSynced();
+        }
+        if (reviewView != null && source is ChangeSource.Tasks or ChangeSource.Settings or ChangeSource.Unknown)
+        {
+            reviewView.MarkDirty();
+            if (IsVisible && activeTab == WorkspaceTab.Review) reviewView.EnsureSynced();
+        }
     }
 
     void SwitchTo(WorkspaceTab tab)
@@ -313,6 +371,8 @@ public partial class WorkspaceWindow : Window
             WorkspaceTab.Kanban => EnsureKanbanView(),
             WorkspaceTab.Board => EnsureBoardView(),
             WorkspaceTab.Sticky => EnsureStickyView(),
+            WorkspaceTab.Inbox => EnsureInboxView(),
+            WorkspaceTab.Review => EnsureReviewView(),
             _ => EnsureTimelineView(),
         };
         if (PageHost.Children.Count == 1 && PageHost.Children[0] == view) return;
@@ -344,6 +404,8 @@ public partial class WorkspaceWindow : Window
 
     CanvasBoardView EnsureBoardView() => boardView ??= new CanvasBoardView();
     StickyBoardView EnsureStickyView() => stickyView ??= new StickyBoardView();
+    InboxView EnsureInboxView() => inboxView ??= new InboxView();
+    WeeklyReviewView EnsureReviewView() => reviewView ??= new WeeklyReviewView();
 
     void NavClick(object sender, RoutedEventArgs e) => SwitchTo((WorkspaceTab)Nav.Children.IndexOf((UIElement)sender));
     void SettingsClick(object sender, RoutedEventArgs e)
@@ -379,6 +441,8 @@ public partial class WorkspaceWindow : Window
         calendarView = null;
         boardView = null;
         stickyView = null;
+        inboxView = null;
+        reviewView = null;
         instance = null;
     }
 }

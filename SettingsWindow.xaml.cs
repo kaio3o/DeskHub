@@ -38,6 +38,7 @@ public partial class SettingsWindow : Window
         AccentHexBox.Text = s.AccentOverride ?? "";
         UpdateResetAccentButton();
         NotifyBox.IsChecked = s.Notify;
+        DailyPlanBox.IsChecked = s.DailyPlan;
         HotkeyBox.ItemsSource = QuickCapture.Hotkeys.Select(k => k.Length == 0 ? "不使用" : k).ToList();
         HotkeyBox.SelectedIndex = Array.IndexOf(QuickCapture.Hotkeys, s.CaptureHotkey);
         ConfirmDeleteBox.IsChecked = s.ConfirmDelete;
@@ -54,7 +55,8 @@ public partial class SettingsWindow : Window
             _ = LoadGoogleCalendarsAsync();
 
         RefreshMcp();
-        Activated += (_, _) => RefreshMcp();
+        RefreshBookmarklet();
+        Activated += (_, _) => { RefreshMcp(); RefreshBookmarklet(); };
 
         // 系統
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey))
@@ -248,6 +250,7 @@ public partial class SettingsWindow : Window
     void OptionClick(object sender, RoutedEventArgs e)
     {
         Settings.Current.Notify = NotifyBox.IsChecked == true;
+        Settings.Current.DailyPlan = DailyPlanBox.IsChecked == true;
         Settings.Current.ConfirmDelete = ConfirmDeleteBox.IsChecked == true;
         Settings.Current.WorkspaceHideOnClose = WorkspaceHideOnCloseBox.IsChecked == true;
         Settings.Current.Save();
@@ -387,6 +390,23 @@ public partial class SettingsWindow : Window
         McpStatus.Text = !found ? "找不到 DeskHub.Mcp.exe，請把它和 DeskHub.exe 放在同一個資料夾"
             : last is DateTime at ? $"已連線，最近一次使用 {at:M/d HH:mm}" : "已就緒，這次啟動後還沒有 AI 工具連進來";
         McpButtons.IsEnabled = found;
+        RefreshAiUndo();
+    }
+
+    void RefreshAiUndo()
+    {
+        var latest = Hub.AiUndo.Peek();
+        AiUndoBtn.IsEnabled = latest != null;
+        AiUndoStatus.Text = latest == null
+            ? "目前沒有可復原的 AI 操作"
+            : $"可復原（{Hub.AiUndo.Count} 步）：{latest.Summary}";
+    }
+
+    void UndoAiClick(object sender, RoutedEventArgs e)
+    {
+        var undone = Hub.UndoLastAiAction(this);
+        McpHint.Text = undone == null ? "沒有復原任何操作。" : $"已復原：{undone.Summary}";
+        RefreshAiUndo();
     }
 
     internal static string McpSnippet(string kind, string path) => kind switch
@@ -410,6 +430,95 @@ public partial class SettingsWindow : Window
 
     #endregion
 
+    #region 瀏覽器書籤按鈕
+
+    void RefreshBookmarklet()
+    {
+        var enabled = Settings.Current.BookmarkletEnabled;
+        BookmarkletEnabledBox.IsChecked = enabled;
+        var running = BookmarkletServer.IsRunning;
+        var port = Settings.Current.BookmarkletPort;
+        BookmarkletDot.SetResourceReference(Shape.FillProperty, !enabled ? "Faint" : running ? "Green" : "Error");
+        BookmarkletStatus.Text = !enabled ? "已停用本機接收端點"
+            : running ? $"監聽中（http://127.0.0.1:{port}/inbox）"
+            : string.IsNullOrEmpty(BookmarkletServer.LastError) ? "未啟動" : BookmarkletServer.LastError;
+    }
+
+    void BookmarkletToggleClick(object sender, RoutedEventArgs e)
+    {
+        Settings.Current.BookmarkletEnabled = BookmarkletEnabledBox.IsChecked == true;
+        Settings.Current.Save();
+        BookmarkletServer.Start();
+        RefreshBookmarklet();
+    }
+
+    void CopyBookmarkletClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText(BookmarkletServer.BuildBookmarkletJs());
+            if (!Settings.Current.BookmarkletEnabled)
+            {
+                Settings.Current.BookmarkletEnabled = true;
+                Settings.Current.Save();
+                BookmarkletServer.Start();
+                RefreshBookmarklet();
+            }
+            BookmarkletHint.Text = "已複製書籤程式碼。請在瀏覽器新增書籤，將網址欄位貼上這段程式碼。";
+        }
+        catch (System.Runtime.InteropServices.ExternalException) { BookmarkletHint.Text = "剪貼簿正被其他程式使用，請再按一次。"; }
+    }
+
+    void RegenBookmarkletTokenClick(object sender, RoutedEventArgs e)
+    {
+        BookmarkletServer.RegenerateToken();
+        BookmarkletHint.Text = "已重新產生 Token，請重新複製並更新瀏覽器書籤。";
+        RefreshBookmarklet();
+    }
+
+    #endregion
+
+    #region 定期匯入收件匣
+
+    void RefreshImports()
+    {
+        TasksImportBox.IsChecked = Settings.Current.GoogleTasksImport;
+        GitHubImportBox.IsChecked = Settings.Current.GitHubImport;
+        ImportNowBtn.IsEnabled = Settings.Current.GitHubImport || Settings.Current.GoogleTasksImport && GoogleCalendarService.IsConnected;
+        TasksImportStatus.Text = !Settings.Current.GoogleTasksImport ? "" : !GoogleCalendarService.IsConnected ? "連結 Google 帳號後就會開始。" : GoogleCalendarService.TasksStatus;
+        GitHubImportStatus.Text = Settings.Current.GitHubImport ? GitHubIssues.Status : "";
+    }
+
+    async void TasksImportClick(object sender, RoutedEventArgs e)
+    {
+        Settings.Current.GoogleTasksImport = TasksImportBox.IsChecked == true;
+        Settings.Current.Save();
+        RefreshImports();
+        if (!Settings.Current.GoogleTasksImport || !GoogleCalendarService.IsConnected) return;
+        if (GoogleCalendarService.CanReadTasks) await GoogleCalendarService.SyncAllAsync();
+        else await ConnectGoogleAsync(); // 沒有完成也不影響原本的日曆連結
+        RefreshImports();
+    }
+
+    async void GitHubImportClick(object sender, RoutedEventArgs e)
+    {
+        Settings.Current.GitHubImport = GitHubImportBox.IsChecked == true;
+        Settings.Current.Save();
+        if (Settings.Current.GitHubImport) await GitHubIssues.ImportAsync();
+        RefreshImports();
+    }
+
+    async void ImportNowClick(object sender, RoutedEventArgs e)
+    {
+        ImportNowBtn.IsEnabled = false;
+        await Task.WhenAll(
+            Settings.Current.GitHubImport ? GitHubIssues.ImportAsync() : Task.CompletedTask,
+            Settings.Current.GoogleTasksImport && GoogleCalendarService.IsConnected ? GoogleCalendarService.SyncAllAsync() : Task.CompletedTask);
+        RefreshImports();
+    }
+
+    #endregion
+
     #region Google 日曆設定
 
     void OnGoogleStateChanged() => Dispatcher.BeginInvoke(RefreshGoogleUi);
@@ -423,6 +532,7 @@ public partial class SettingsWindow : Window
         GoogleSyncNowBtn.IsEnabled = connected && !syncing;
         GoogleSyncNowBtn.Content = GoogleCalendarService.NeedsReconnect ? "重新連結" : "立即同步";
         GoogleCalendarBox.IsEnabled = connected && !syncing;
+        RefreshImports();
 
         if (!connected)
         {
