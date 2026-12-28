@@ -1,6 +1,6 @@
 # DeskHub 白板 JSON 格式規範（v1）
 
-> 狀態：草案，匯入與匯出都還沒實作。實作時以此為準。
+> 狀態：匯入與匯出都已實作（`BoardExchange.cs`），以這份規範為準。
 
 這是白板匯入、匯出共用的交換格式，手寫或請 AI 產生都可以。它和程式內部的 `boards\{id}.json` 不同：內部檔案會隨版本調整，不能直接拿來匯入。
 
@@ -80,6 +80,9 @@
 | `fromAnchor` | 字串 | 否 | `right` | `top`、`bottom`、`left`、`right` |
 | `toAnchor` | 字串 | 否 | `left` | 同上 |
 | `label` | 字串 | 否 | `""` | 連線文字 |
+| `style` | 字串 | 否 | `solid` | 線型：`solid`、`dashed`、`dotted` |
+| `arrow` | 字串 | 否 | `end` | 箭頭：`end` 單向、`both` 雙向、`none` 沒有 |
+| `color` | 字串 | 否 | `""` | 顏色，可用值和節點的 `colorTag` 相同 |
 
 - 節點不能連到自己；相同的 `from` 和 `to` 只能有一條，反方向算另一條。
 - 可以連成環狀。

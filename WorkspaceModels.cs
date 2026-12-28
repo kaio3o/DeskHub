@@ -66,7 +66,7 @@ static class BoardStore
 
     static string TitleOf(BoardNode node) => BoardFiles.TitleOf(node, Hub.Tasks);
 
-    static List<(BoardData Board, string Name, string? ParentId)> Reachable() =>
+    public static List<(BoardData Board, string Name, string? ParentId)> Reachable() =>
         BoardFiles.Reachable(LoadTopLevelIndex(), Hub.Tasks, LoadBoard);
 
     // 任務 → 放著它的白板（含子白板）；同一個任務放在多塊白板時取最上層的那塊。

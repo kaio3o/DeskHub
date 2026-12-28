@@ -117,7 +117,7 @@ static class LocalIpcServer
     }
 
     // 對話框、選單、拖曳和編輯框都握著正在處理的物件，這時改資料會互相蓋掉。
-    static bool UserIsEditing() =>
+    internal static bool UserIsEditing() =>
         ComponentDispatcher.IsThreadModal
         || Mouse.Captured != null
         || Mouse.LeftButton == MouseButtonState.Pressed
@@ -130,13 +130,25 @@ static class LocalIpcServer
         return result;
     }
 
-    sealed class LiveData : IHubData
+    internal sealed class LiveData : IHubData
     {
         public List<TodoTask> Tasks => Hub.Tasks;
         public List<NoteItem> Notes => Hub.Notes;
+        public ActionUndoStore UndoStore => Hub.AiUndo;
         public List<BoardIndexEntry> BoardIndex() => BoardFiles.ReadIndex();
         public BoardData? ReadBoard(string id) => BoardFiles.ReadBoard(id);
         public void SaveBoard(BoardData board) => WorkspaceWindow.SaveBoard(board);
+
+        public IEnumerable<GoogleEvent> EventsOn(DateTime day) => Hub.EventsOn(day);
+
+        public void PutInTrash(TrashItem item)
+        {
+            if (Trash.TryPut(item) is { Length: > 0 } error) throw new IOException("Nothing was deleted; the trash could not be saved: " + error);
+            if (item.Task != null) Hub.QueueGoogleDelete(item.Task);
+        }
+
+        public void TakeFromTrash(HashSet<string> ids) =>
+            Trash.Purge(Hub.Trash.Where(x => ids.Contains(x.Task?.Id ?? x.Note?.Id ?? "")).ToList());
 
         public void Commit(bool tasks, bool notes)
         {

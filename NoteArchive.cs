@@ -6,10 +6,10 @@ namespace DeskHub;
 // 封存的隨手記：搜尋、放回牆上或刪除。
 static class NoteArchive
 {
-    public static void Open(Window? owner)
+    public static void Open(Window? owner, string find = "")
     {
         var list = new StackPanel();
-        var search = new TextBox { Tag = "搜尋封存的隨手記", Margin = new Thickness(0, 0, 0, 10) };
+        var search = new TextBox { Text = find, Tag = "搜尋封存的隨手記", Margin = new Thickness(0, 0, 0, 10) };
         System.Windows.Automation.AutomationProperties.SetName(search, "搜尋封存的隨手記");
         search.TextChanged += (_, _) => Render();
         Render();

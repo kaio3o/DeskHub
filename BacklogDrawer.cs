@@ -14,6 +14,7 @@ sealed partial class CanvasBoardView
     readonly TextBox backlogInput = new() { Tag = "新增待辦，可加 !日期 #進行中", ToolTip = "按 Enter 加入，語法和桌面層的輸入列相同", FontSize = 13, Margin = new Thickness(2, 0, 2, 12) };
     readonly Border backlogDrawer;
     Button backlogButton = null!;
+    Button? backlogCleanupBtn;
     Point? backlogPress;
 
     Border BuildBacklogDrawer()
@@ -23,7 +24,13 @@ sealed partial class CanvasBoardView
         backlogCount.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         var close = Ui.Btn(null, "\uE711", ToggleBacklog, "WsGhost", "關閉待辦清單");
         DockPanel.SetDock(close, Dock.Right);
-        var header = new DockPanel { LastChildFill = false, Margin = new Thickness(6, 0, 0, 8), Children = { close, title, backlogCount } };
+        backlogCleanupBtn = Ui.Btn(null, "\uE74D", () =>
+        {
+            BacklogCleanup.Open(Window.GetWindow(this));
+            RenderBacklogDrawer();
+        }, "WsGhost", "整理過期待辦池");
+        DockPanel.SetDock(backlogCleanupBtn, Dock.Right);
+        var header = new DockPanel { LastChildFill = false, Margin = new Thickness(6, 0, 0, 8), Children = { close, backlogCleanupBtn, title, backlogCount } };
 
         AutomationProperties.SetName(backlogInput, "新增待辦");
         backlogInput.KeyDown += (_, e) =>
@@ -96,9 +103,16 @@ sealed partial class CanvasBoardView
     {
         backlogDrawerList.Children.Clear();
         var here = board.Nodes.Select(n => n.LinkedTaskId).ToHashSet();
-        var tasks = Hub.Tasks.Where(t => !t.IsDone).OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue).ThenBy(t => t.InBacklog).ToList();
+        var tasks = Hub.LiveTasks.Where(t => !t.IsDone).OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue).ThenBy(t => t.InBacklog).ToList();
         var (placed, waiting) = (tasks.Where(t => here.Contains(t.Id)).ToList(), tasks.Where(t => !here.Contains(t.Id)).ToList());
         backlogCount.Text = tasks.Count.ToString();
+        if (backlogCleanupBtn != null)
+        {
+            var staleCount = BacklogCleanup.CountStale();
+            backlogCleanupBtn.Visibility = staleCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            backlogCleanupBtn.ToolTip = $"有 {staleCount} 項超過 {BacklogCleanup.DefaultDays} 天未處理，點擊整理待辦池";
+            backlogCleanupBtn.Foreground = Ui.Res("Accent");
+        }
 
         var boards = BoardStore.TaskBoards();
         if (waiting.Count == 0) backlogDrawerList.Children.Add(DrawerText(tasks.Count == 0 ? "沒有未完成的任務，在上面輸入就能新增。" : "未完成的任務都在這塊白板上了。", 13, new Thickness(6, 2, 6, 6)));

@@ -48,10 +48,16 @@ static class SelfTest
         public readonly Dictionary<string, string> Boards = [];
         public List<TodoTask> Tasks { get; } = [];
         public List<NoteItem> Notes { get; } = [];
+        public ActionUndoStore UndoStore { get; } = ActionUndoStore.InMemory();
         public List<BoardIndexEntry> BoardIndex() => [.. Boards.Keys.Select(id => new BoardIndexEntry { Id = id, Name = id })];
         public BoardData? ReadBoard(string id) => Boards.TryGetValue(id, out var json) ? JsonSerializer.Deserialize<BoardData>(json, DataJson.Options) : null;
         public void SaveBoard(BoardData board) => Boards[board.Id] = JsonSerializer.Serialize(board, DataJson.Options);
         public void Commit(bool tasks, bool notes) { }
+        public readonly List<TrashItem> Trashed = [];
+        public void PutInTrash(TrashItem item) => Trashed.Add(item);
+        public void TakeFromTrash(HashSet<string> ids) => Trashed.RemoveAll(x => ids.Contains(x.Task?.Id ?? x.Note?.Id ?? ""));
+        public readonly List<GoogleEvent> Events = [];
+        public IEnumerable<GoogleEvent> EventsOn(DateTime day) => Events.Where(e => e.OccursOn(day) && e.ShownIn([]));
         readonly List<Theme> themes = [];
         public (List<Theme> Themes, List<string> Problems) CustomThemes() => ([.. themes], []);
         public void SaveTheme(Theme theme) { themes.RemoveAll(t => t.Id == theme.Id); themes.Add(theme); }
@@ -154,7 +160,93 @@ static class SelfTest
         Check(data.ReadBoard("b")!.Nodes is { Count: 3 } rest && rest.All(n => n.GroupId == null), "刪群組保留成員");
         var many = string.Join(",", Enumerable.Repeat("""{"type":"disconnect","edgeId":"x"}""", 101));
         Throws("LIMIT_EXCEEDED", "一批最多 100 筆", () => Run(data, "apply_board_ops", $$"""{"boardId":"b","ops":[{{many}}]}"""));
+        // 子白板、跨元件搜尋、軟刪除、行程
+        var nodeId = data.ReadBoard("b")!.Nodes.First(n => n.Title == "A").Id;
+        var childArgs = $$"""{"boardId":"b","nodeId":"{{nodeId}}"}""";
+        var child = Run(data, "create_child_board", childArgs);
+        var childId = (string)child["boardId"]!;
+        Check((bool)child["created"]! && data.ReadBoard(childId) is { Name: "A", ParentBoardId: "b" } && (string)Run(data, "create_child_board", childArgs)["boardId"]! == childId, "建立子白板，重複呼叫拿到同一塊");
+        Run(data, "apply_board_ops", $$"""{"boardId":"{{childId}}","ops":[{"type":"add_node","kind":"text","title":"深處的節點","content":"Alpha beta"}]}""");
+        var found = Run(data, "search_all", """{"query":"ALPHA 節點"}""");
+        Check((int)found["count"]! == 1 && (string?)found["results"]![0]!["boardId"] == childId, "搜尋得到子白板裡的節點");
+        Throws("INVALID_ARGS", "空白的搜尋", () => Run(data, "search_all", """{"query":"  "}"""));
+        Throws("REVISION_CONFLICT", "過期的 revision 不刪除", () => Run(data, "delete_item", $$"""{"type":"task","id":"{{id}}","expectedRevision":"000000000000"}"""));
+        Check(data.Tasks.Contains(task) && data.Trashed.Count == 0, "沒刪成時原處不動");
+        Run(data, "delete_item", $$"""{"type":"task","id":"{{id}}"}""");
+        Check(!data.Tasks.Contains(task) && data.Trashed is [{ Task: { } gone }] && gone == task, "刪除的任務進回收桶");
+        Throws("INVALID_ARGS", "不能刪白板", () => Run(data, "delete_item", """{"type":"board","id":"b"}"""));
+        data.Events.Add(new GoogleEvent { Id = "e", Title = "出差", IsAllDay = true, Start = new(2026, 12, 30), End = new(2027, 1, 2) });
+        data.Events.Add(new GoogleEvent { Id = "t", Title = "任務那份", IsAllDay = true, DeskHubTaskId = "x", Start = new(2026, 12, 30), End = new(2026, 12, 31) });
+        Check((int)Run(data, "list_events", """{"from":"2026-12-29","to":"2027-01-05"}""")["count"]! == 1 && (int)Run(data, "list_events", """{"from":"2027-01-02"}""")["count"]! == 0, "跨日行程只列一次，任務同步的不列");
+        Throws("INVALID_ARGS", "行程範圍上限", () => Run(data, "list_events", """{"from":"2026-01-01","to":"2026-12-31"}"""));
         Throws("NOT_FOUND", "找不到白板", () => Run(data, "get_board", """{"boardId":"../todo"}"""));
+
+        // AI 操作復原（N12）
+        var undoData = new MemoryData();
+        undoData.SaveBoard(new BoardData { Id = "ub" });
+        var createdTaskId = (string)Run(undoData, "upsert_task", """{"title":"AI 新增任務","note":"初版"}""")["task"]!["id"]!;
+        Check(undoData.Tasks.Count == 1, "AI 新增任務已建立");
+        Run(undoData, "upsert_task", $$"""{"id":"{{createdTaskId}}","title":"AI 改名","column":1}""");
+        Run(undoData, "apply_board_ops", $$"""
+            {"boardId":"ub","ops":[
+              {"type":"add_node","kind":"task","title":"-","tempId":"tn","linkedTaskId":"{{createdTaskId}}"},
+              {"type":"add_node","kind":"text","title":"說明","tempId":"tx"},
+              {"type":"connect","fromId":"tn","toId":"tx"},
+              {"type":"update_node","nodeId":"tn","title":"從白板改名","done":true}]}
+            """);
+        var uTask = undoData.Tasks.First(t => t.Id == createdTaskId);
+        Check(uTask is { Title: "從白板改名", IsDone: true } && undoData.ReadBoard("ub")!.Nodes.Count == 2 && undoData.ReadBoard("ub")!.Edges.Count == 1, "白板批次修改與連動任務已生效");
+        Run(undoData, "undo_last_action", "{}");
+        var uTaskAfterBoardUndo = undoData.Tasks.First(t => t.Id == createdTaskId);
+        Check(undoData.ReadBoard("ub")!.Nodes.Count == 0 && undoData.ReadBoard("ub")!.Edges.Count == 0 && uTaskAfterBoardUndo is { Title: "AI 改名", Column: 1, IsDone: false }, "復原白板修改時同步還原連動任務");
+        Run(undoData, "undo_last_action", "{}");
+        Check(undoData.Tasks.First(t => t.Id == createdTaskId) is { Title: "AI 新增任務", Column: 0 }, "復原任務編輯/移動");
+        Run(undoData, "undo_last_action", "{}");
+        Check(undoData.Tasks.Count == 0, "復原新增任務會移除該任務");
+        Throws("NOT_FOUND", "沒有可復原紀錄時回 NOT_FOUND", () => Run(undoData, "undo_last_action", "{}"));
+
+        // 隨手記轉任務（含刪除原稿）復原
+        var uNoteId = (string)Run(undoData, "create_note", """{"title":"原稿","content":"內容"}""")["note"]!["id"]!;
+        Run(undoData, "promote_note_to_task", $$"""{"noteId":"{{uNoteId}}","afterAction":"delete"}""");
+        Check(undoData.Notes.Count == 0 && undoData.Tasks.Count == 1, "轉任務刪除原稿已生效");
+        Run(undoData, "undo_last_action", "{}");
+        Check(undoData.Notes.Count == 1 && undoData.Notes[0].Id == uNoteId && undoData.Tasks.Count == 0, "復原轉任務會移除新任務並還原原稿");
+
+        // 使用者後來又改過就不動；刪除也能復原；後來加的附件和專注時間要留著
+        var guard = new MemoryData();
+        guard.SaveBoard(new BoardData { Id = "gb" });
+        var gid = (string)Run(guard, "upsert_task", """{"title":"原本","dueDate":"2030-01-02","dueTime":"15:00"}""")["task"]!["id"]!;
+        Run(guard, "upsert_task", $$"""{"id":"{{gid}}","title":"AI 改的","dueDate":null}""");
+        guard.Tasks[0].Title = "我改的";
+        Throws("REVISION_CONFLICT", "使用者改過的任務不會被復原蓋掉", () => Run(guard, "undo_last_action", "{}"));
+        Check(guard.Tasks[0].Title == "我改的" && guard.UndoStore.Count == 2, "拒絕復原時什麼都沒動");
+        guard.Tasks[0].Title = "AI 改的";
+        (guard.Tasks[0].FocusMinutes, guard.Tasks[0].Attachments) = (25, ["a.png|a.png"]);
+        var same = guard.Tasks[0];
+        Run(guard, "undo_last_action", "{}");
+        Check(guard.Tasks[0] == same && same is { Title: "原本", DueClock: "15:00", FocusMinutes: 25, Attachments.Count: 1 }, "復原只動 AI 改得到的欄位");
+        Run(guard, "delete_item", $$"""{"type":"task","id":"{{gid}}"}""");
+        Run(guard, "undo_last_action", "{}");
+        Check(guard.Tasks.Count == 1 && guard.Trashed.Count == 0, "復原刪除會放回來，回收桶不留重複的");
+        Run(guard, "apply_board_ops", """{"boardId":"gb","ops":[{"type":"add_node","kind":"text","title":"AI"}]}""");
+        var drawn = guard.ReadBoard("gb")!;
+        drawn.Nodes.Add(new BoardNode { Title = "我畫的" });
+        guard.SaveBoard(drawn);
+        Throws("REVISION_CONFLICT", "使用者改過的白板不會被復原蓋掉", () => Run(guard, "undo_last_action", "{}"));
+        Check(guard.ReadBoard("gb")!.Nodes.Count == 2, "白板維持使用者的版本");
+        guard.UndoStore.Undo(guard, force: true);
+        Check(guard.ReadBoard("gb")!.Nodes.Count == 0, "確認後可以強制復原");
+
+        // 來源防重複：沒寫 source 也要比對得到，網址只收 http/https
+        Run(guard, "upsert_task", """{"title":"信","sourceId":"m1","inInbox":true,"column":1}""");
+        Check((bool?)Run(guard, "upsert_task", """{"title":"信","sourceId":"m1"}""")["duplicate"] == true && guard.Tasks[^1] is { InInbox: true, Column: 0 }, "沒寫來源時同樣的 sourceId 不重複新增");
+        Throws("INVALID_ARGS", "來源網址不能是檔案", () => Run(guard, "upsert_task", """{"title":"x","sourceUrl":"file:///C:/x.exe"}"""));
+
+        // 復原上限 50 步
+        for (var i = 0; i < 60; i++)
+            Run(undoData, "create_note", $$"""{"content":"n{{i}}"}""");
+        Check(undoData.UndoStore.Count == ActionUndoStore.MaxSteps, "復原紀錄上限為 50 步");
+        Check((int)Run(undoData, "list_undo", """{"limit":5}""")["entries"]!.AsArray().Count == 5, "list_undo limit 生效");
     }
 
     static void Layout()
@@ -288,6 +380,18 @@ static class SelfTest
         Check((string?)board["board"]?["revision"] == (string?)layout["revision"] && (string?)board["board"]?["nodes"]?[0]?["title"] == "買牛奶", $"{mode} 讀回白板");
     }
 
+    static async Task TrashAndEventsAsync(Client client, string mode, string dir)
+    {
+        var made = await client.CallAsync("create_note", """{"content":"要丟掉的"}""");
+        var id = (string)made["note"]!["id"]!;
+        Check((bool?)(await client.CallAsync("delete_item", $$"""{"type":"note","id":"{{id}}"}"""))["movedToTrash"] == true
+            && File.ReadAllText(Path.Combine(dir, "trash.json")).Contains(id) && !File.ReadAllText(Path.Combine(dir, "notes.json")).Contains(id), $"{mode} 移到回收桶");
+        Check((int?)(await client.CallAsync("list_events", """{"from":"2026-12-30"}"""))["count"] == 1, $"{mode} 讀取行程快取");
+        Check((int?)(await client.CallAsync("search_all", """{"query":"兩瓶"}"""))["count"] >= 1, $"{mode} 跨元件搜尋");
+    }
+
+    const string EventCache = """[{"Id":"e","Title":"開會","Start":"2026-12-30T10:00:00","End":"2026-12-30T11:00:00"}]""";
+
     static async Task ThemeToolsAsync(Client client, string mode, string dir)
     {
         var made = await client.CallAsync("save_theme", """{"name":"測試主題","basedOn":"m3","colors":{"Accent":"#7DD3FC"}}""");
@@ -308,6 +412,7 @@ static class SelfTest
         Directory.CreateDirectory(Path.Combine(dir, "boards"));
         File.WriteAllText(Path.Combine(dir, "boards", "index.json"), """[{"Id":"b1","Name":"測試"}]""");
         File.WriteAllText(Path.Combine(dir, "boards", "b1.json"), """{"Id":"b1","Name":"測試"}""");
+        File.WriteAllText(Path.Combine(dir, "gcal_cache.json"), EventCache);
 
         using (var client = new Client(dir))
         {
@@ -316,12 +421,13 @@ static class SelfTest
             Check((string?)(await client.RequestAsync("initialize", """{"protocolVersion":"2099-01-01"}"""))["result"]?["protocolVersion"] == "2025-03-26", "initialize 協商版本");
             await client.SendAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
             Check((await client.RequestAsync("ping"))["result"] is JsonObject { Count: 0 }, "notification 不回應，ping 回空物件");
-            Check((await client.RequestAsync("tools/list"))["result"]?["tools"] is JsonArray { Count: 14 }, "tools/list 列出 14 個工具");
+            Check((await client.RequestAsync("tools/list"))["result"]?["tools"] is JsonArray { Count: 20 }, "tools/list 列出 20 個工具");
             Check((int?)(await client.RequestAsync("nope"))["error"]?["code"] == -32601, "未知 method");
             Check((int?)(await client.RequestAsync("tools/call"))["error"]?["code"] == -32602, "缺少 params.name");
             await client.SendAsync("{ broken");
             Check((int?)(await client.ReadAsync())["error"]?["code"] == -32700, "JSON 解析失敗");
             await ToolsAsync(client, "offline-file", "b1");
+            await TrashAndEventsAsync(client, "offline-file", dir);
             File.WriteAllText(Path.Combine(dir, "settings.json"), """{"LastBoardId":"keep"}""");
             await ThemeToolsAsync(client, "offline-file", dir);
         }
@@ -357,6 +463,7 @@ static class SelfTest
         File.WriteAllText(Path.Combine(dir, "boards", "index.json"), """[{"Id":"b1","Name":"測試"}]""");
         File.WriteAllText(Path.Combine(dir, "boards", "b1.json"), """{"Id":"b1","Name":"測試"}""");
         File.WriteAllText(Path.Combine(dir, "settings.json"), """{"LastBoardId":"keep"}""");
+        File.WriteAllText(Path.Combine(dir, "gcal_cache.json"), EventCache);
         var info = new ProcessStartInfo(appPath);
         info.Environment["DESKHUB_DATA_DIR"] = dir;
         using var app = Process.Start(info)!;
@@ -373,6 +480,7 @@ static class SelfTest
             if (mode == "live-ipc")
             {
                 await ToolsAsync(client, "live-ipc", "b1");
+                await TrashAndEventsAsync(client, "live-ipc", dir);
                 await ThemeToolsAsync(client, "live-ipc", dir);
             }
             Check(File.ReadAllText(Path.Combine(dir, "notes.json")).Contains("amber"), "即時模式由主程式存檔");

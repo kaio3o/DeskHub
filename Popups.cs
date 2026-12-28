@@ -256,11 +256,13 @@ static class Reminders
                 ($"延後 {TodoTask.RemindMinutes} 分鐘", () => { if (Waiting()) { task.SnoozeUntil = DateTime.Now.AddMinutes(TodoTask.RemindMinutes); Hub.Save(); } }));
         }
 
+        DailyPlan.Check(now);
+
         if (now.Hour >= 9 && Settings.Current.LastDueNotice?.Date != now.Date)
         {
             Settings.Current.LastDueNotice = now.Date;
             Settings.Current.Save();
-            var due = Hub.Tasks.Where(t => !t.IsDone && t.DueDate?.Date <= now.Date).OrderBy(t => t.DueDate).ToList();
+            var due = Hub.LiveTasks.Where(t => !t.IsDone && t.DueDate?.Date <= now.Date).OrderBy(t => t.DueDate).ToList();
             if (due.Count == 0) return;
             var overdue = due.Count(t => t.IsOverdue);
             var title = overdue > 0 ? $"{due.Count} 項任務到期，其中 {overdue} 項已逾期" : $"今天有 {due.Count} 項任務截止";

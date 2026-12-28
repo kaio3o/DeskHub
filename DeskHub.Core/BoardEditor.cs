@@ -10,6 +10,9 @@ sealed class BoardEditor(BoardData board, List<TodoTask> tasks)
     // 連動任務的修改要等整批確定套用才執行。
     public List<Action> TaskEdits { get; } = [];
 
+    // 被連動修改的任務，供復原紀錄在套用前擷取快照。
+    public HashSet<TodoTask> TouchedTasks { get; } = [];
+
     // 有新增節點或連線時回傳它的 ID。
     public string? Apply(JsonObject op)
     {
@@ -110,6 +113,8 @@ sealed class BoardEditor(BoardData board, List<TodoTask> tasks)
         if (groupId != null) node.GroupId = group?.Id;
         if (group != null) board.FitGroup(group, onlyExpand: true);
         if (task != null && (title ?? content ?? (object?)done) != null)
+        {
+            TouchedTasks.Add(task);
             TaskEdits.Add(() =>
             {
                 task.Title = title ?? task.Title;
@@ -118,6 +123,7 @@ sealed class BoardEditor(BoardData board, List<TodoTask> tasks)
                 task.SetColumn(done == true ? 2 : 0);
                 if (done == false) task.InBacklog = false;
             });
+        }
     }
 
     // 刪群組只拿掉外框，成員留著；連動的任務也不會刪。

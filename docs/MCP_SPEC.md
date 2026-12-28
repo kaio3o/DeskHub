@@ -10,12 +10,13 @@
 - 透過標準 **MCP（Model Context Protocol）`stdio` JSON-RPC 2.0** 暴露 DeskHub 的隨手記、任務、白板操作能力。
 - DeskHub 執行中時透過 Named Pipe **即時更新 UI 與資料**，避免外部直接改檔被舊記憶體覆蓋。
 - DeskHub 未執行時可安全 fallback 為 **離線 JSON 讀寫**，支援多 MCP 實例並發而不掉資料。
-- 不讓 WPF 主程式 `DeskHub.csproj` 引入多餘外部套件，維持純淨 `net10.0-windows`。
+- 不讓 WPF 主程式 `DeskHub.csproj` 引入多餘外部套件（若第三方套件輕量且完全符合需求，有條件允許），維持純淨 `net10.0-windows`。
 
 ### 第一版不做（Non-Goals）
 - 不開放修改 `settings.json`；唯一例外是 `apply_theme` 只寫入 `Theme`（使用中的主題）。
 - 不開放 Google 日曆憑證、授權與手動同步控制。
 - 不開放任意檔案系統路徑讀寫或上傳/覆寫 `attachments/`。
+- 行程只能唯讀列出（`list_events`），不能新增或修改。
 - 不開放刪除整塊白板（`delete_board`）或批次清空任務/隨手記。
 - 不新增 `FileSystemWatcher`（避免無窮 reload 迴圈與檔案鎖定競態）。
 - 不做 SSE / HTTP MCP transport（本機桌面應用一律 `stdio`）。
@@ -186,13 +187,13 @@ DeskHub/
 ### 7.2 任務（Tasks）
 
 #### `list_tasks`
-- 參數：`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`colorTag?: BoardColorTag`、`dueFrom?: string`、`dueTo?: string`、`query?: string`、`limit?: integer (1..200, default 100)`
-- 回傳：`{ mode, count, tasks: [{ id, title, column, inBacklog, dueDate, dueTime, completedAt, note, steps: [{ name, done }], colorTag, repeat, revision }] }`
+- 參數：`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`inInbox?: boolean`、`source?: string`、`colorTag?: BoardColorTag`、`dueFrom?: string`、`dueTo?: string`、`query?: string`、`limit?: integer (1..200, default 100)`
+- 回傳：`{ mode, count, tasks: [{ id, title, column, inBacklog, inInbox, source, sourceId, sourceUrl, dueDate, dueTime, completedAt, note, steps: [{ name, done }], colorTag, repeat, revision }] }`
 
 #### `upsert_task`
-- 參數：`id?: string`（有傳則更新，無傳則新增）、`title?: string`、`note?: string`、`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`dueDate?: string | null`、`dueTime?: string | null (HH:mm)`、`colorTag?: BoardColorTag`、`steps?: [{ name: string, done: boolean }]`、`repeat?: "" | "daily" | "weekly" | "monthly" | "review"`、`expectedRevision?: string`
-- 規則：新增時 `title` 必填；`dueTime` 要有截止日，清掉 `dueDate` 會一起清掉；`column` 變更時自動維護 `CompletedAt`（與 `TodoTask.SetColumn` 一致）。重複任務設成 `column: 2` 時記為完成一次，並回到 0、把 `dueDate` 推到下一次；同一天再設一次不會多跳。
-- 回傳：`{ mode, created: boolean, task: { ...精簡欄位, revision } }`
+- 參數：`id?: string`（有傳則更新，無傳則新增）、`title?: string`、`note?: string`、`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`inInbox?: boolean`、`source?: string`、`sourceId?: string`、`sourceUrl?: string`、`dueDate?: string | null`、`dueTime?: string | null (HH:mm)`、`colorTag?: BoardColorTag`、`steps?: [{ name: string, done: boolean }]`、`repeat?: "" | "daily" | "weekly" | "monthly" | "review"`、`expectedRevision?: string`
+- 規則：新增時 `title` 必填；`dueTime` 要有截止日，清掉 `dueDate` 會一起清掉；`column` 變更時自動維護 `CompletedAt`（與 `TodoTask.SetColumn` 一致）。重複任務設成 `column: 2` 時記為完成一次，並回到 0、把 `dueDate` 推到下一次；同一天再設一次不會多跳。新增時若帶 `sourceId` 或 `sourceUrl`，會套用防重複比對。`source` 省略時存成 `mcp`；`sourceUrl` 只收 http/https。命中既有項目時不修改，回傳 `{ mode, created: false, duplicate: true, task }`。
+- 回傳：`{ mode, created: boolean, duplicate?: boolean, task: { ...精簡欄位, revision } }`
 
 ---
 
@@ -237,7 +238,32 @@ DeskHub/
 
 ---
 
-### 7.4 外觀主題（Themes）
+#### `create_child_board`
+- 參數：`boardId: string`、`nodeId: string`（不能是群組）、`expectedRevision?: string`
+- 規則：節點已有子白板時回傳原本那塊，`created` 為 `false`。
+- 回傳：`{ mode, created, boardId, name, parentBoardId, parentRevision }`
+
+---
+
+### 7.4 跨元件
+
+#### `search_all`
+- 參數：`query: string`（空白隔開的關鍵字要全部出現）、`limit?: 1..200`
+- 回傳：`{ mode, count, results: [{ type: "task" | "note" | "board" | "node", id, title, excerpt, archived?, boardId?, boardName? }] }`
+
+#### `delete_item`
+- 參數：`type: "task" | "note"`、`id: string`、`expectedRevision?: string`
+- 規則：先寫進 `trash.json` 才從原處移除，30 天內可在 DeskHub 還原；任務已同步到 Google 時會排定移除對應行程。可用 `undo_last_action` 復原。
+- 回傳：`{ mode, type, id, movedToTrash }`
+
+#### `list_events`
+- 參數：`from?: string (YYYY-MM-DD，預設今天)`、`to?: string（含，最多 62 天）`、`limit?: 1..200`
+- 規則：唯讀，讀取上次同步的快取，並依使用者勾選的日曆過濾；不含說明與會議連結。
+- 回傳：`{ mode, count, events: [{ id, title, start, end, isAllDay, location }] }`
+
+---
+
+### 7.5 外觀主題（Themes）
 
 內建 9 款主題唯讀（`DeskHub.Core/themes.json`）；自訂主題存在 `{dataDir}/themes/{themeId}.json`，一檔一款，只寫了部分值時其餘沿用 `basedOn` 的主題。
 
@@ -262,6 +288,24 @@ DeskHub/
 
 ---
 
+### 7.6 AI 操作復原（Undo）
+
+紀錄存在 `{dataDir}/action_undo.json`，上限 50 步，離線與即時模式共用。涵蓋隨手記、任務、白板的新增、修改與刪除，以及 `apply_board_ops` 連帶改到的任務；`create_child_board` 和主題不在內。
+
+- 只還原 AI 改得到的欄位；附件、專注時間和 Google 行程對應維持現況。
+- 復原「新增」時，該項目移到回收桶。復原「刪除」時放回原處，並從回收桶移除。
+- 內容在那筆操作之後又改過或已刪除時，什麼都不動並回傳 `REVISION_CONFLICT`。只有使用者能在 DeskHub 的系統匣或設定確認後強制復原。
+
+#### `list_undo`
+- 參數：`limit?: integer (1..50, default 20)`
+- 回傳：`{ mode, count, entries: [{ id, timestamp, tool, summary, boardId, taskCount, noteCount }] }`，新的在前。
+
+#### `undo_last_action`
+- 參數：`id?: string`（省略時復原最新一筆）
+- 回傳：`{ mode, undone: { ...同上 }, remainingCount }`；沒有可復原的紀錄時回傳 `NOT_FOUND`。
+
+---
+
 ## 8. 安全與限制
 
 | 項目 | 限制 |
@@ -272,7 +316,7 @@ DeskHub/
 | `content` / `note` 單欄長度 | ≤ 20,000 字元 |
 | `title` 單欄長度 | ≤ 200 字元 |
 | `steps` 單任務上限 | ≤ 100 筆 |
-| 刪除操作 | 無 `delete_board`；`promote_note_to_task` 預設 `keep` |
+| 刪除操作 | 無 `delete_board`；`delete_item` 只移到回收桶；`promote_note_to_task` 預設 `keep` |
 
 ---
 

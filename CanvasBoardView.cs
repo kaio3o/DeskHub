@@ -37,6 +37,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     BoardData board = new();
     string? hoveredNodeId;
+    readonly StackPanel textBar = new() { Orientation = Orientation.Horizontal };
     string searchQuery = "";
     bool dirty = true;
 
@@ -88,7 +89,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         var emptyTip = new TextBlock { Text = "從下方新增任務或文字，也可以按 Ctrl+V 貼上圖片、連結，或直接把檔案拖進來。", FontSize = 13 };
         emptyTip.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         emptyHint.Children.Add(emptyTip);
-        Content = new Grid { Children = { viewport, emptyHint, backlogDrawer, BuildTopBar(), statusPill, BuildSelectionBar(), BuildDock() } };
+        Content = new Grid { Children = { viewport, emptyHint, backlogDrawer, BuildMap(), BuildTopBar(), statusPill, BuildSelectionBar(), BuildDock() } };
 
         WireViewportEvents();
         board = BoardStore.EnsureDefaultBoard();
@@ -105,7 +106,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         var bar = new Grid { Margin = new Thickness(20, 8, 20, 0), VerticalAlignment = VerticalAlignment.Top };
         bar.ColumnDefinitions.Add(new ColumnDefinition());
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bar.Children.Add(new StackPanel { Children = { boardTabsPanel, breadcrumbPanel }, HorizontalAlignment = HorizontalAlignment.Left });
+        bar.Children.Add(new StackPanel { Children = { boardTabsPanel, breadcrumbPanel, textBar }, HorizontalAlignment = HorizontalAlignment.Left });
 
         searchBox.ToolTip = "輸入標題或內容，按 Enter 移到下一個符合的節點";
         searchBox.TextChanged += (_, _) =>
@@ -157,12 +158,17 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         var groupBtn = Ui.Btn("群組", "\uE8B7", CreateGroupFromSelectionOrCenter, "WsGhost", "建立群組框，或將已選節點成組");
         groupBtn.Margin = new Thickness(4, 0, 0, 0);
         row.Children.Add(groupBtn);
+        Button templateBtn = null!;
+        templateBtn = Ui.Btn("模板", "\uE8A5", () => OpenTemplateMenu(templateBtn), "WsGhost", "套用白板模板");
+        templateBtn.Margin = new Thickness(4, 0, 0, 0);
+        row.Children.Add(templateBtn);
         row.Children.Add(Ui.Btn("貼上", "\uE77F", PasteFromClipboard, "WsGhost", "貼上圖片、連結或文字（Ctrl+V）"));
         row.Children.Add(Ui.Separator());
         row.Children.Add(Ui.Btn(null, "\uE738", () => ZoomByStep(1.0 / 1.25), "WsGhost", "縮小"));
         row.Children.Add(zoomText);
         row.Children.Add(Ui.Btn(null, "\uE710", () => ZoomByStep(1.25), "WsGhost", "放大"));
-        row.Children.Add(Ui.Btn(null, "\uE9A6", ResetViewport, "WsGhost", "回到原點與 100%。按住中鍵或 Space 可拖動畫布"));
+        row.Children.Add(Ui.Btn(null, "\uE9A6", FitView, "WsGhost", "顯示整塊白板（Ctrl+9）。按住中鍵或 Space 可拖動畫布"));
+        row.Children.Add(Ui.Btn(null, "\uE707", ToggleMap, "WsGhost", "顯示或隱藏小地圖"));
         row.Children.Add(Ui.Separator());
         row.Children.Add(Ui.Btn(null, "\uE765", ShowKeyHelp, "WsGhost", "快速鍵"));
         row.Children.Add(Ui.Btn(null, "\uE74D", CleanupUnusedAttachments, "WsGhost", "清理沒有任何白板或任務使用的附件"));
@@ -176,6 +182,7 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
 
     void RenderBreadcrumbs()
     {
+        RenderTextBar();
         breadcrumbPanel.Children.Clear();
         if (navStack.Count <= 1) return;
 
@@ -294,24 +301,31 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         DismissQuickCreateCard();
         (board.Nodes, board.Edges) = (updated.Nodes, updated.Edges);
         selection.IntersectWith(board.Nodes.Select(n => n.Id));
+        if (navStack.Count == 1 && updated.Name != board.Name)
+        {
+            board.Name = updated.Name;
+            navStack[0] = (board.Id, board.Name);
+        }
         SaveBoard();
+        RenderBoardTabs();
         updated.UpdatedAt = board.UpdatedAt;
         RenderBoard();
         return true;
     }
 
+    void FocusNode(BoardNode node)
+    {
+        Reveal(node);
+        selectedNodeId = node.Id;
+        CenterOnNode(node);
+        RenderBoard();
+        if (nodeVisuals.TryGetValue(node.Id, out var visual)) Motion.Pop(visual, 1.12, 360, new Point(0.5, 0.5));
+    }
+
     public void AddOrFocusTaskNode(TodoTask task, Point? at = null)
     {
         var existing = board.Nodes.FirstOrDefault(n => n.LinkedTaskId == task.Id);
-        if (existing != null)
-        {
-            Reveal(existing);
-            selectedNodeId = existing.Id;
-            CenterOnNode(existing);
-            RenderBoard();
-            Motion.Pop(nodeVisuals[existing.Id], 1.12, 360, new Point(0.5, 0.5));
-            return;
-        }
+        if (existing != null) { FocusNode(existing); return; }
         var center = at ?? ScreenToCanvas(new Point(Math.Max(260, viewport.ActualWidth / 2), Math.Max(180, viewport.ActualHeight / 2)));
         var node = new BoardNode
         {

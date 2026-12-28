@@ -43,6 +43,8 @@ public partial class App : Application
         ThemeManager.ApplyCurrent();
         ShowMain();
         LocalIpcServer.Start();
+        BookmarkletServer.Start();
+        BoardText.Start();
         _ = Updater.CleanUpAsync();
     }
 
@@ -92,6 +94,7 @@ public partial class App : Application
 
         if (GoogleCalendarService.IsConnected)
             _ = GoogleCalendarService.SyncAllAsync();
+        var lastGitHub = DateTime.MinValue;
 
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         timer.Tick += (_, _) =>
@@ -106,6 +109,11 @@ public partial class App : Application
             {
                 lastGoogleSync = DateTime.Now;
                 _ = GoogleCalendarService.SyncAllAsync();
+            }
+            if (Settings.Current.GitHubImport && (DateTime.Now - lastGitHub).TotalMinutes >= 10)
+            {
+                lastGitHub = DateTime.Now;
+                _ = GitHubIssues.ImportAsync();
             }
             Reminders.Check();
             Backup.Daily();
@@ -143,6 +151,8 @@ public partial class App : Application
     public void Quit()
     {
         quitting = true;
+        BookmarkletServer.Stop();
+        Pomodoro.Stop();
         WorkspaceWindow.ForceClose();
         Hub.Save();
         main.Remember();
@@ -495,6 +505,29 @@ public partial class App : Application
             && Intake.Read(new DataObject(DataFormats.UnicodeText, " ")).Count == 0
             && Intake.Target("看 https://a.example/x 這篇") == "https://a.example/x" && Intake.Target(@"\\host\share\a.txt") == null && Intake.Target("沒有連結") == null;
 
+        // N13 來源欄位防重複 + N14 收件匣 + N17 書籤按鈕核心邏輯
+        var prevTasks = Hub.Tasks.ToList();
+        try
+        {
+            Hub.Tasks.Clear();
+            var (dup1, id1, _) = BookmarkletServer.AddToInboxCore("範例網頁", "https://example.com/page/#sec", "備註");
+            var (dup2, id2, _) = BookmarkletServer.AddToInboxCore("重複網頁", "https://example.com/page", "");
+            ok &= !dup1 && dup2 && id1 == id2 && Hub.Tasks.Count == 1 && Hub.Tasks[0] is { InInbox: true, Source: "bookmarklet", IsFromExternal: true };
+            ok &= Hub.Tasks[0].SameSource("bookmarklet", "", "https://example.com/page/") && !Hub.Tasks[0].NeedsReminder(DateTime.Now);
+            // 確認前不能出現在看板、時間線或 Google；開始做就算確認
+            ok &= !Hub.LiveTasks.Any();
+            KanbanView.Move(Hub.Tasks[0], KanbanView.Backlog);
+            ok &= Hub.LiveTasks.Single() is { InBacklog: true, InInbox: false };
+            // Gmail 這類網站每封信只差在 # 後面；影片代碼只差大小寫也是不同頁
+            ok &= !BookmarkletServer.AddToInboxCore("信一", "https://mail.example/#inbox/a1", "").Duplicate && !BookmarkletServer.AddToInboxCore("信二", "https://mail.example/#inbox/b2", "").Duplicate
+                && !BookmarkletServer.AddToInboxCore("影片一", "https://v.example/Ab", "").Duplicate && !BookmarkletServer.AddToInboxCore("影片二", "https://v.example/aB", "").Duplicate;
+        }
+        finally
+        {
+            Hub.Tasks.Clear();
+            Hub.Tasks.AddRange(prevTasks);
+        }
+
         System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
         var big5 = System.Text.Encoding.GetEncoding("big5").GetBytes("<html><meta http-equiv='Content-Type' content='text/html; charset=big5'><title>\n 台灣 &amp; 新聞 </title>");
         ok &= Intake.ParseTitle(big5, null) == "台灣 & 新聞" && Intake.ParseTitle("<TITLE lang=zh>標題</TITLE>"u8, "utf-8") == "標題" && Intake.ParseTitle("<p>無"u8, null) == null;
@@ -516,7 +549,7 @@ public partial class App : Application
     {
         public string Start = "";
         public string LastPatch = "";
-        public bool Revoked;
+        public bool Revoked, TasksOff;
         public bool Missing;
         public string Status = "confirmed";
 
@@ -526,6 +559,10 @@ public partial class App : Application
             System.Net.Http.HttpResponseMessage Reply(string json, int code = 200) => new((System.Net.HttpStatusCode)code) { Content = new System.Net.Http.StringContent(json) };
             if (url.Contains("oauth2")) return Reply("""{"error":"invalid_grant"}""", 400);
             if (Revoked) return Reply("{}", 401);
+            if (url.Contains("/users/@me/lists")) return Reply("""{"items":[{"id":"L"}]}""");
+            if (url.Contains("tasks/v1")) return TasksOff ? Reply("""{"error":{"message":"disabled"}}""", 403) : url.Contains("pageToken")
+                ? Reply("""{"items":[{"id":"g2","title":"第二頁","status":"needsAction"},{"id":"g3","title":" "}]}""")
+                : Reply("""{"items":[{"id":"g1","title":"手機記的","notes":"備註","due":"2026-12-30T00:00:00.000Z","webViewLink":"https://tasks.google.com/task/g1"}],"nextPageToken":"p"}""");
             if (url.Contains("calendarList")) return Reply("""{"items":[{"id":"cal","summary":"主","primary":true,"accessRole":"owner"}]}""");
             if (req.Method == System.Net.Http.HttpMethod.Post || req.Method == System.Net.Http.HttpMethod.Patch)
             {
@@ -582,12 +619,258 @@ public partial class App : Application
         ok &= Trash.Restore(Hub.Trash[0]) && Sync() && google.Status == "confirmed" && Hub.Tasks.Contains(task);
 
         ok &= Wait(GoogleCalendarService.SyncAllAsync()) && Hub.GoogleEvents.Count == 255 && !GoogleCalendarService.NeedsReconnect;
+        // Google Tasks 進收件匣，日期不受時區影響；丟掉的不再回來，讀不到時日曆照常同步
+        Settings.Current.GoogleTasksImport = true;
+        List<TodoTask> Phone() => Hub.Tasks.Where(t => t.Source == "google-tasks").ToList();
+        ok &= Wait(GoogleCalendarService.SyncAllAsync()) && Phone() is [{ Title: "手機記的", Note: "備註", InInbox: true } first, { DueDate: null }] && first.DueDate == new DateTime(2026, 12, 30);
+        Hub.Tasks.RemoveAll(t => t.Source == "google-tasks");
+        ok &= Wait(GoogleCalendarService.SyncAllAsync()) && Phone().Count == 0;
+        google.TasksOff = true;
+        ok &= Wait(GoogleCalendarService.SyncAllAsync()) && GoogleCalendarService.TasksStatus.Contains("Google Tasks API") && Settings.Current.ImportSeen["google-tasks"].Count == 2;
+        Settings.Current.GoogleTasksImport = false;
         // 授權被撤銷：第一次同步失敗，下一次換不到憑證就要求重新連結
         Settings.Current.GoogleClientId = "id";
         google.Revoked = true;
         ok &= !Sync() && !Sync() && GoogleCalendarService.NeedsReconnect;
         GoogleCalendarService.Disconnect();
         return ok && !GoogleCalendarService.NeedsReconnect;
+    }
+
+    // 真的把工作站開出來：視窗屬性可能蓋掉還原的位置，只看設定檔測不到。
+    static bool WorkspacePlacementTest()
+    {
+        Current.ShutdownMode = ShutdownMode.OnExplicitShutdown; // 關掉測試視窗時不要跟著結束
+        ThemeManager.ApplyCurrent();
+        Point OpenAt(Placement p)
+        {
+            Settings.Current.SetWidgetPlacement("workspace", p);
+            WorkspaceWindow.Open();
+            var window = Current.Windows.OfType<WorkspaceWindow>().Single();
+            var at = new Point(window.Left, window.Top);
+            WorkspaceWindow.ForceClose();
+            return at;
+        }
+        return OpenAt(new Placement(23, 17, 960, 600)) == new Point(23, 17)
+            && OpenAt(new Placement(-90000, 17, 960, 600)).X > -90000; // 存的位置已經不在任何螢幕上
+    }
+
+    static bool ReviewTest()
+    {
+        var monday = new DateTime(2026, 12, 21);
+        TodoTask late = new() { Title = "又逾期又卡住", Column = 1, StartedAt = monday, DueDate = monday }, done = new() { Title = "做完", Column = 2, CompletedAt = monday.AddDays(6).AddHours(23) },
+            next = new() { Title = "下週才完成", Column = 2, CompletedAt = monday.AddDays(7) };
+        var report = WeeklyReviewReport.Build([late, done, next], monday, monday.AddDays(7));
+        return report is { CompletedThisWeek: [var only], OverdueTasks.Count: 1, StuckTasks.Count: 1, AttentionCount: 1 } && only == done
+            && report.ToMarkdown() is var text && text.Contains("## 完成（1）") && text.Contains("- 做完（12/27 完成）") && !text.Contains("下週才完成");
+    }
+
+    static bool GitHubTest()
+    {
+        var (items, count) = GitHubIssues.Parse("""
+            [{"number":7,"title":"修正","body":null,"html_url":"https://github.com/a/b/issues/7","repository":{"full_name":"a/b"}},
+             {"number":8,"title":"PR","body":"","html_url":"https://github.com/a/b/pull/8","repository":{"full_name":"a/b"},"pull_request":{}}]
+            """);
+        var ok = count == 2 && items is [{ Id: "a/b#7", Title: "修正", Note: "a/b#7" }];
+        ok &= Imports.Add("github", items) == 1 && Imports.Add("github", items) == 0;
+        Hub.Tasks.RemoveAll(t => t.Source == "github");
+        ok &= Imports.Add("github", items) == 0; // 丟掉的不再帶入
+        return ok && Imports.Add("github", []) == 0 && Imports.Add("github", items) == 1 && Hub.Tasks.RemoveAll(t => t.Source == "github") == 1; // 關閉後重開要再出現
+    }
+
+    static bool OutlineTest(string dir)
+    {
+        var board = new BoardData { Name = "原名" };
+        string? Apply(string text) => BoardOutline.Apply(text, board);
+        BoardNode Node(string title) => board.Nodes.Single(n => n.Title == title);
+        bool Linked(string from, string to, string label) => board.Edges.Any(e => e.FromId == Node(from).Id && e.ToId == Node(to).Id && e.Label == label);
+        const string text = "# DeskHub\r\n工作站\r\n\t時間線\r\n\t白板\r\n\t\t文字架構\r\n任務\r\n  - [x] 重複任務\r\n  - [ ] 附件\r\n白板 -> 任務 : 節點可轉任務\r\n";
+        var ok = Apply(text) == null && board is { Name: "DeskHub", Nodes.Count: 7, Edges.Count: 6 }
+            && Linked("工作站", "白板", "") && Linked("白板", "文字架構", "") && Linked("白板", "任務", "節點可轉任務")
+            && Node("重複任務") is { Kind: "task", Done: true } && Node("附件") is { Kind: "task", Done: false } && Node("白板").X > Node("工作站").X;
+
+        // 搬位置、改名都沿用原本的節點；已連到待辦的不改完成狀態
+        var (moved, renamed) = (Node("附件"), Node("時間線"));
+        (moved.ChildBoardId, moved.LinkedTaskId, moved.Done, renamed.ColorTag) = ("c", "t", true, "sky");
+        ok &= Apply("工作站\n  日程\n  白板\n    文字架構\n    [ ] 附件\n任務\n  [x] 重複任務") == null
+            && Node("附件") == moved && moved is { ChildBoardId: "c", Done: true } && Node("日程") == renamed && renamed.ColorTag == "sky" && board.Edges.Count == 5;
+
+        // 寫到一半或寫錯：說出第幾行，白板不變
+        var (nodes, edges) = (board.Nodes, board.Edges);
+        foreach (var (bad, line) in new[] { ("甲\n甲 ->", 2), ("甲\n甲 -> 乙", 2), ("甲\n  乙\n  乙\n甲 -> 乙", 4), ("甲\n    乙\n  丙", 3), ("甲\n[ ]", 2), ("甲\n# 名稱", 2), ("甲\n甲 -> 甲", 2) })
+            ok &= Apply(bad)?.StartsWith($"第 {line} 行") == true;
+        ok &= Apply(" \n") != null && board.Nodes == nodes && board.Edges == edges;
+
+        // 真的存檔，等監看把白板換掉；工作站開著時也要一起換
+        var file = Path.Combine(dir, "架構 #1.txt");
+        File.WriteAllText(file, "甲\n  乙");
+        var id = BoardText.Create(file).Id;
+        ok &= BoardStore.LoadBoard(id).Nodes.Count == 2 && File.ReadAllText(file) == "甲\n  乙";
+        bool Becomes(Func<bool> done)
+        {
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while (!done() && DateTime.UtcNow < until)
+            {
+                var frame = new DispatcherFrame();
+                _ = Task.Delay(50).ContinueWith(_ => frame.Continue = false);
+                Dispatcher.PushFrame(frame);
+            }
+            return done();
+        }
+        WorkspaceWindow.ShowBoardNode(id, null);
+        File.WriteAllText(file + ".new", "# 新名稱\n甲\n  乙\n  丙");
+        File.Move(file + ".new", file, overwrite: true);
+        ok &= Becomes(() => BoardStore.LoadBoard(id) is { Name: "新名稱", Nodes.Count: 3 });
+        File.WriteAllText(file, "甲\n甲 -> 丁");
+        ok &= Becomes(() => BoardText.ProblemOf(id) != null) && BoardStore.LoadBoard(id).Nodes.Count == 3;
+        BoardText.Unlink(id);
+        WorkspaceWindow.ForceClose();
+        return ok && BoardStore.LoadBoard(id).Nodes.Count == 3;
+    }
+
+    static bool ExchangeTest()
+    {
+        static BoardExchange.Imported Read(string json) => BoardExchange.Read(System.Text.Encoding.UTF8.GetBytes(json));
+        const string sample = """
+            {
+              "format": "deskhub-board", "version": 1, "name": "影片企劃",
+              "nodes": [
+                { "id": "prep", "kind": "group", "title": "前置作業", "colorTag": "sky" },
+                { "id": "script", "kind": "task", "title": "寫腳本", "content": "先列三個重點", "groupId": "prep", "done": true },
+                { "id": "record", "kind": "task", "title": "錄影", "colorTag": "amber" },
+                { "id": "ref", "kind": "link", "title": "參考影片", "url": "https://example.com/video" }
+              ],
+              "edges": [ { "from": "script", "to": "record", "label": "完成後" }, { "from": "ref", "to": "script" } ]
+            }
+            """;
+        var first = Read(sample);
+        if (first is not { Errors.Count: 0, Board: { Nodes.Count: 4, Edges.Count: 2 } board }) return false;
+        var ok = board.Nodes[1].GroupId == board.Nodes[0].Id && Read(sample).Board!.Id != board.Id && Read(sample).Board!.Nodes[0].Id != board.Nodes[0].Id;
+
+        // 匯出再匯入：ID 以外都相同；圖片連同它的連線略過，連動任務寫出目前的內容
+        static string Shape(BoardData b)
+        {
+            int At(string? id) => b.Nodes.FindIndex(n => n.Id == id);
+            return System.Text.Json.JsonSerializer.Serialize(new
+            {
+                b.Name,
+                Nodes = b.Nodes.Select(n => new { n.Kind, n.Title, n.Content, n.ColorTag, n.Url, n.Done, n.Collapsed, n.X, n.Y, n.Width, n.Height, Group = At(n.GroupId) }),
+                Edges = b.Edges.Select(e => new { From = At(e.FromId), To = At(e.ToId), e.FromAnchor, e.ToAnchor, e.Label, e.Style, e.Arrow, e.Color }),
+            });
+        }
+        (board.Nodes[0].Width, board.Nodes[0].Collapsed, board.Nodes[2].X) = (board.Nodes[0].Width + 33, true, -812.5);
+        (board.Edges[0].Style, board.Edges[0].Arrow, board.Edges[0].Color) = ("dashed", "both", "rose");
+        var before = Shape(board);
+        ok &= Shape(Read(BoardExchange.ToJson(board, []).Json).Board!) == before;
+        var task = new TodoTask { Title = "任務\"標題#1\"", Note = "備註", Column = 2 };
+        var picture = new BoardNode { Kind = "image", Title = "圖" };
+        board.Nodes[2].LinkedTaskId = task.Id;
+        board.Nodes[2].ChildBoardId = "x";
+        board.Nodes.Add(picture);
+        board.Edges.Add(new BoardEdge { FromId = picture.Id, ToId = board.Nodes[2].Id });
+        board.Edges.Add(new BoardEdge { FromId = board.Nodes[2].Id, ToId = board.Nodes[1].Id }); // 繞成環
+        var (json, files, subBoards) = BoardExchange.ToJson(board, [task]);
+        ok &= files == 1 && subBoards == 1 && Read(json).Board is { Nodes.Count: 4, Edges.Count: 3 } again && again.Nodes[2] is { Title: "任務\"標題#1\"", Content: "備註", Done: true };
+        var markdown = BoardExchange.ToMarkdown(board, [task]);
+        ok &= markdown.StartsWith("# 影片企劃\n") && markdown.Contains("## 前置作業\n\n- [x] 寫腳本\n  先列三個重點") && markdown.Contains("- [參考影片](<https://example.com/video>)")
+            && markdown.Contains("寫腳本 → 任務\"標題#1\"：完成後");
+        var mermaid = BoardExchange.ToMermaid(board, [task]);
+        ok &= mermaid.StartsWith("flowchart LR\n  subgraph n1[\"前置作業\"]\n    n2[\"✓ 寫腳本\"]\n  end\n") && mermaid.Contains("n3[\"✓ 任務#quot;標題#35;1#quot;\"]") && mermaid.Contains("n2 <-.->|\"完成後\"| n3");
+
+        // 每種錯誤都擋下並指出位置
+        static string Node(string body) => $$"""{"format":"deskhub-board","version":1,"name":"x","nodes":[{"id":"a","kind":"text"},{{{body}}}]}""";
+        foreach (var (bad, message) in new (string, string)[]
+        {
+            ("{\n\"format\": oops", "第 2 行不是有效的 JSON。"),
+            ("""{"format":"other"}""", "這不是 DeskHub 白板檔。"), ("[]", "這不是 DeskHub 白板檔。"),
+            ("""{"format":"deskhub-board","version":2}""", "這個檔案的格式是第 2 版，請先更新 DeskHub。"),
+            ("""{"format":"deskhub-board","version":1,"nodes":[]}""", "缺少 name。"),
+            (Node("\"id\":\"b\""), "nodes[1]：缺少 kind。"),
+            (Node("\"id\":\"a\",\"kind\":\"text\""), "nodes[1].id：「a」重複了。"),
+            (Node("\"id\":\"b\",\"kind\":\"text\",\"groupId\":\"a\""), "nodes[1].groupId：「a」不是群組。"),
+            (Node("\"id\":\"b\",\"kind\":\"link\",\"url\":\"file:///C:/x\""), "nodes[1].url：只接受 http 或 https 網址。"),
+            (Node("\"id\":\"b\",\"kind\":\"text\",\"done\":true"), "nodes[1].done：只能用在 task。"),
+            (Node("\"id\":\"b\",\"kind\":\"text\",\"x\":1e999"), "nodes[1].x：必須是數字。"),
+            ("""{"format":"deskhub-board","version":1,"name":"x","nodes":[{"id":"a","kind":"text"}],"edges":[{"from":"a","to":"b"}]}""", "edges[0].to：找不到節點「b」。"),
+        })
+            ok &= Read(bad) is { Board: null } failed && failed.Errors.Contains(message);
+        ok &= Read(Node("\"id\":\"b\",\"kind\":\"text\",\"done\":false,\"url\":null,\"colour\":1")) is { Board: not null, Skipped: ["colour"] };
+
+        // 匯出圖片：離原點很遠的節點也要畫在圖中央
+        var far = BoardStore.EnsureDefaultBoard();
+        far.Nodes = [new BoardNode { Kind = "text", Title = "遠", X = 5000, Y = -3000, Width = 240, Height = 108 }];
+        BoardStore.SaveBoard(far);
+        var boardView = new CanvasBoardView();
+        boardView.Measure(new Size(1000, 700));
+        boardView.Arrange(new Rect(0, 0, 1000, 700));
+        var picked = boardView.RenderImage();
+        var pixels = new int[picked.PixelWidth * picked.PixelHeight];
+        picked.CopyPixels(pixels, picked.PixelWidth * 4, 0);
+        ok &= picked.PixelWidth == 640 && picked.PixelHeight == 376 && pixels[picked.PixelWidth * 188 + 320] != pixels[0];
+
+        // 適應畫面：整塊都看得到，小白板不放大
+        var view = new Size(1000, 700);
+        var box = new Rect(-3000, 500, 4000, 900);
+        ok &= new Rect(view).Contains(Rect.Transform(box, CanvasBoardView.Fit(box, view))) && CanvasBoardView.Fit(new Rect(0, 0, 200, 100), view).M11 == 1;
+        return ok;
+    }
+
+    static bool TaskFilesTest(string dir)
+    {
+        var source = Path.Combine(dir, "報 告_1.txt");
+        File.WriteAllText(source, "x");
+        var task = new TodoTask { Title = "有附件" };
+        var ok = TaskFiles.Import(task.Attachments, [source, dir, Path.Combine(dir, "沒有.txt")]) is { Length: > 0 } && task.Attachments is [var entry] && TaskFiles.NameOf(entry) == "報 告_1.txt";
+        if (!ok) return false;
+        var file = task.Attachments[0].Split('|')[0];
+        bool Orphan() => AttachmentStore.FindOrphans().Any(f => f.Name == file);
+        ok = File.Exists(AttachmentStore.ResolvePath(file)) && Orphan();
+        Hub.Tasks.Add(task);
+        ok &= !Orphan();
+        Hub.Tasks.Remove(task);
+        return ok && TaskFiles.NameOf("abc.png") == "abc.png";
+    }
+
+    static bool ImageTextTest()
+    {
+        var ok = ImageText.JoinCjk("繁 體 中文 DeskHub 白 板 v 2") == "繁體中文 DeskHub 白板 v 2";
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, 460, 80));
+            dc.DrawText(new FormattedText("DeskHub 2468", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 32, Brushes.Black, 1), new Point(20, 16));
+        }
+        var image = new RenderTargetBitmap(460, 80, 96, 96, PixelFormats.Pbgra32);
+        image.Render(visual);
+        var text = ImageText.ReadAsync(image).GetAwaiter().GetResult(); // null：這台電腦沒裝辨識語言，例如 CI
+        return ok && (text == null || text.Contains("2468"));
+    }
+
+    static bool DailyTest()
+    {
+        static SearchPalette.Hit Hit(string title, string body) => new("", title, body, "", () => { });
+        List<SearchPalette.Hit> all = [Hit("買菜", "週末 DeskHub"), Hit("DeskHub 週末", ""), Hit("別的", "週末")];
+        var ok = SearchPalette.Find(all, " deskhub  週末 ").Select(h => h.Title).SequenceEqual(["DeskHub 週末", "買菜"]) && !SearchPalette.Find(all, "  ").Any();
+
+        var now = DateTime.Now;
+        var (first, second) = (new TodoTask { Title = "甲" }, new TodoTask { Title = "乙" });
+        Hub.Tasks.AddRange([first, second]);
+        Pomodoro.Start(first, now);
+        Pomodoro.Start(second, now.AddMinutes(7.5)); // 換任務：前一個記 7 分鐘
+        Pomodoro.Stop(now.AddHours(9)); // 睡眠很久也只算一輪
+        ok &= first.FocusMinutes == 7 && second.FocusMinutes == Pomodoro.WorkMinutes && !Pomodoro.Running;
+        Pomodoro.Start(null, now);
+        Pomodoro.Stop(now.AddMinutes(5));
+        ok &= first.FocusMinutes == 7 && second.FocusMinutes == Pomodoro.WorkMinutes; // 休息不記
+
+        var today = DateTime.Today;
+        (first.PlannedFor, first.DueDate, first.DueTime) = (today, today.AddDays(-1), TimeSpan.FromHours(9));
+        DailyPlan.Decide(first, 0, today);
+        ok &= first.PlannedFor == today.AddDays(1) && first.DueDate == today.AddDays(1) && first.DueTime == TimeSpan.FromHours(9);
+        (second.PlannedFor, second.Column) = (today, 1);
+        DailyPlan.Decide(second, 1, today);
+        ok &= second is { PlannedFor: null, InBacklog: true, Column: 0 };
+        Hub.Tasks.RemoveAll(t => t == first || t == second);
+        return ok;
     }
 
     static bool SelfTest()
@@ -597,7 +880,8 @@ public partial class App : Application
         try
         {
             var safeOk = DataSafetyTest() && TrashTest() && BackupTest(dir.CreateSubdirectory("backup").FullName)
-                && RepeatTest() && DueTimeTest() && IntakeTest(dir.FullName) && GoogleTest();
+                && RepeatTest() && DueTimeTest() && IntakeTest(dir.FullName) && GoogleTest() && WorkspacePlacementTest()
+                && ExchangeTest() && TaskFilesTest(dir.FullName) && ImageTextTest() && DailyTest() && ReviewTest() && GitHubTest() && OutlineTest(dir.FullName);
 
             var path = Path.Combine(dir.FullName, "todo.json");
             var store = new JsonStore<List<TodoTask>>(path);

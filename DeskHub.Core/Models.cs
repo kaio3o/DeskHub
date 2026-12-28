@@ -42,6 +42,12 @@ class TodoTask
     public string Title { get; set; } = "";
     public int Column { get; set; } // 0 待處理, 1 進行中, 2 已完成
     public bool InBacklog { get; set; } // 待辦池：無限期，拖進看板才算待處理
+    public bool InInbox { get; set; } // 收件匣：外部自動進來的資料先放這裡，確認後才進待辦池或看板
+    public string Source { get; set; } = "";       // 來源類型：manual / bookmarklet / mcp / notion / gmail / github 等
+    public string SourceId { get; set; } = "";     // 來源端的唯一識別碼，防重複用
+    public string SourceUrl { get; set; } = "";    // 來源網址
+    public DateTime CreatedAt { get; set; } = DateTime.Now; // 建立時間（N21 待辦池過期整理；舊資料反序列化時回退為預設值）
+    public DateTime? StartedAt { get; set; }       // 進入「進行中」的時間（N10 每週回顧；完成時保留以計算耗時）
     public DateTime? CompletedAt { get; set; }
     public DateTime? DueDate { get; set { field = value; if (value == null) DueTime = null; } }
     public TimeSpan? DueTime { get; set; }         // 截止日當天幾點；和日期分開存，改日期或重複時時間不變
@@ -57,6 +63,8 @@ class TodoTask
     public DateTime? GoogleSyncedDue { get; set; } // 上次同步時兩邊一致的截止日，用來分辨是哪一邊改了
     public string Repeat { get; set; } = "";       // Repeats.Keys
     public int RepeatCount { get; set; }           // 完成過幾次
+    public int FocusMinutes { get; set; }          // 番茄鐘累計的專注分鐘
+    public DateTime? PlannedFor { get; set; }      // 每日規劃挑在哪一天做
     public int RepeatDay { get; set; }             // 每月固定的日子
     public DateTime? RepeatedAt { get; set; }      // 上次完成的時間
     public DateTime? RepeatedDue { get; set; }     // 上次完成前的截止日，按錯時用來還原
@@ -73,11 +81,33 @@ class TodoTask
     public bool RepeatedToday => Repeating && RepeatedAt?.Date == DateTime.Today;
     // 今天要出現在桌面層「每日必做」的：到期還沒做，或今天做過的
     [JsonIgnore]
-    public bool IsRoutineToday => Repeating && !InBacklog && (RepeatedToday || (!IsDone && (DueDate == null || DueDate.Value.Date <= DateTime.Today)));
+    public bool IsRoutineToday => Repeating && !InBacklog && !InInbox && (RepeatedToday || (!IsDone && (DueDate == null || DueDate.Value.Date <= DateTime.Today)));
     [JsonIgnore]
     public bool IsDone => Column == 2;
     [JsonIgnore]
-    public bool IsOverdue => !IsDone && DueDate is DateTime d && d.Date < DateTime.Today;
+    public bool IsOverdue => !IsDone && !InInbox && DueDate is DateTime d && d.Date < DateTime.Today;
+    [JsonIgnore]
+    public bool IsFromExternal => Source.Length > 0 && !string.Equals(Source, "manual", StringComparison.OrdinalIgnoreCase);
+
+    // 防重複比對：同來源且同 SourceId，或正規化後相同的 SourceUrl
+    public bool SameSource(string source, string sourceId, string sourceUrl)
+    {
+        if (!string.IsNullOrWhiteSpace(sourceId) && !string.IsNullOrWhiteSpace(SourceId))
+            return string.Equals(Source, source.Trim(), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(SourceId, sourceId.Trim(), StringComparison.Ordinal);
+        if (!string.IsNullOrWhiteSpace(sourceUrl) && !string.IsNullOrWhiteSpace(SourceUrl))
+            return NormalizeSourceUrl(SourceUrl) == NormalizeSourceUrl(sourceUrl); // 網域已轉成小寫；路徑大小寫不同就是不同頁
+        return false;
+    }
+
+    public static string NormalizeSourceUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return "";
+        var trimmed = url.Trim().TrimEnd('/');
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return trimmed;
+        // # 後面有 / 的是網站自己的頁面路徑（例如 Gmail 的每封信），不是同一頁的段落
+        return uri.GetLeftPart(UriPartial.Query).TrimEnd('/') + (uri.Fragment.Contains('/') ? uri.Fragment : "");
+    }
 
     public void SetColumn(int column)
     {
@@ -93,11 +123,15 @@ class TodoTask
             {
                 DueDate = next;
                 Column = 0;
+                StartedAt = null;
                 foreach (var step in Steps) step.Done = false;
                 return;
             }
         }
         Column = column;
+        if (column > 0) InInbox = false; // 開始做就等於確認了
+        if (column == 1) StartedAt ??= DateTime.Now;
+        else if (column == 0) StartedAt = null;
         CompletedAt = column == 2 ? DateTime.Now : null;
     }
 
@@ -106,7 +140,7 @@ class TodoTask
     // 前幾天錯過的不再逐一跳，由每天早上的截止提醒彙整。
     public bool NeedsReminder(DateTime now)
     {
-        if (IsDone || (InBacklog && Repeating) || DueAt is not DateTime at) return false;
+        if (IsDone || InInbox || (InBacklog && Repeating) || DueAt is not DateTime at) return false;
         return RemindedFor == at ? SnoozeUntil <= now : at.Date >= now.Date && now >= at.AddMinutes(-RemindMinutes);
     }
 
@@ -120,6 +154,17 @@ class TodoTask
         DueDate ??= DateTime.Today;
         InBacklog = false;
         if (Column == 2) (Column, CompletedAt) = (0, null);
+    }
+
+    // 只還原 AI 改得到的欄位；附件、專注時間和 Google 行程可能在那之後變過，要留著。
+    public void RestoreFrom(TodoTask old)
+    {
+        (Title, Note, ColorTag, Steps) = (old.Title, old.Note, old.ColorTag, old.Steps);
+        (Source, SourceId, SourceUrl) = (old.Source, old.SourceId, old.SourceUrl);
+        (Column, InBacklog, InInbox, StartedAt, CompletedAt) = (old.Column, old.InBacklog, old.InInbox, old.StartedAt, old.CompletedAt);
+        DueDate = old.DueDate; // 會清掉時間，所以要在 DueTime 前面
+        (DueTime, RemindedFor, SnoozeUntil) = (old.DueTime, old.RemindedFor, old.SnoozeUntil);
+        (Repeat, RepeatCount, RepeatDay, RepeatedAt, RepeatedDue) = (old.Repeat, old.RepeatCount, old.RepeatDay, old.RepeatedAt, old.RepeatedDue);
     }
 
     // 今天按錯了完成：回到完成前的狀態。
@@ -204,6 +249,9 @@ sealed class BoardEdge
     public string FromAnchor { get; set; } = "right"; // top | bottom | left | right
     public string ToAnchor { get; set; } = "left";
     public string Label { get; set; } = "";
+    public string Style { get; set; } = "solid";      // solid | dashed | dotted
+    public string Arrow { get; set; } = "end";        // end (單向) | both (雙向) | none (無箭頭)
+    public string Color { get; set; } = "";           // "" (預設) | amber | sage | sky | rose | violet
 }
 
 sealed class BoardData
@@ -274,4 +322,54 @@ sealed class BoardData
 
     public bool HasEdge(string fromId, string toId) =>
         Edges.Any(e => e.FromId == fromId && e.ToId == toId);
+}
+
+class GoogleEvent
+{
+    public string Id { get; set; } = "";
+    public string CalendarId { get; set; } = "primary";
+    public string ColorHex { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+    public DateTime Start { get; set; }
+    public DateTime End { get; set; }
+    public bool IsAllDay { get; set; }
+    public string HtmlLink { get; set; } = "";
+    public string Location { get; set; } = "";
+    public string MeetingUrl { get; set; } = "";
+    public string? DeskHubTaskId { get; set; }
+
+    [JsonIgnore]
+    public string TimeLabel => IsAllDay ? "全天" : Start.ToString("HH:mm");
+
+    // 任務同步過去的那份不算。剛新增的行程可能還記成 primary，下次同步才會換成真正的日曆 ID。
+    public bool ShownIn(ICollection<string> visibleCalendars) =>
+        string.IsNullOrEmpty(DeskHubTaskId) && (visibleCalendars.Count == 0 || visibleCalendars.Contains(CalendarId) || CalendarId == "primary");
+
+    public bool OccursOn(DateTime day)
+    {
+        var d = day.Date;
+        if (IsAllDay)
+            return d >= Start.Date && d < End.Date;
+        var endDate = End > Start && End.TimeOfDay == TimeSpan.Zero ? End.Date.AddDays(-1) : End.Date;
+        return d >= Start.Date && d <= endDate;
+    }
+}
+
+record PendingGoogleDelete(string CalendarId, string EventId);
+
+// 三種內容只會有一種；白板連同子白板一起放，第一塊是最上層。
+sealed class TrashItem
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public DateTime DeletedAt { get; set; } = DateTime.Now;
+    public TodoTask? Task { get; set; }
+    public NoteItem? Note { get; set; }
+    public List<BoardData>? Boards { get; set; }
+    public bool Shelved { get; set; }
+
+    [JsonIgnore]
+    public string Kind => Task != null ? "任務" : Note != null ? "隨手記" : "白板";
+    [JsonIgnore]
+    public string Title => Task?.Title ?? (Note != null ? $"{Note.Title} {Note.Content}".ReplaceLineEndings(" ").Trim() : Boards?.FirstOrDefault()?.Name) ?? "";
 }

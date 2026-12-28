@@ -90,7 +90,7 @@ public partial class MainWindow
     static IEnumerable<TodoTask> ColumnTasks(int c) => c switch
     {
         2 => Hub.Tasks.Where(t => !t.InBacklog && t.IsDone && t.CompletedAt?.Date == DateTime.Today).OrderByDescending(t => t.CompletedAt),
-        _ => Hub.Tasks.Where(t => !t.InBacklog && t.Column == c && (c != 0 || !t.Repeating)).OrderBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue),
+        _ => Hub.LiveTasks.Where(t => !t.InBacklog && t.Column == c && (c != 0 || !t.Repeating)).OrderBy(t => t.PlannedFor?.Date != DateTime.Today).ThenBy(t => t.DueDate ?? DateTime.MaxValue).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue),
     };
 
     void RenderRoutines()
@@ -129,6 +129,11 @@ public partial class MainWindow
             };
             RoutinePanel.Children.Add(button);
         }
+    }
+
+    void FocusPillClick(object sender, RoutedEventArgs e)
+    {
+        if (Dialogs.Confirm(this, "停止番茄鐘？", "已經專注的時間會記到任務上。", "停止")) Pomodoro.Stop();
     }
 
     void RoutineWheel(object sender, MouseWheelEventArgs e)
@@ -209,6 +214,8 @@ public partial class MainWindow
                 chip.Margin = new Thickness(0, 0, 10, 0);
                 facts.Children.Add(chip);
             }
+            if (task.PlannedFor?.Date == DateTime.Today)
+                facts.Children.Add(new TextBlock { Text = "今日重點", FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), Foreground = Res(doing ? "ProgressCardText" : "Accent") });
             if (task.Steps.Count > 0)
                 facts.Children.Add(new TextBlock
                 {
@@ -287,8 +294,15 @@ public partial class MainWindow
             item.Click += (_, _) => act();
             menu.Items.Add(item);
         }
-        Intake.AddOpenItem(menu, new MenuItem(), () => task.Note);
-        if (task.InBacklog) Add("移到待處理", () => { task.InBacklog = false; task.SetColumn(0); Hub.Commit(ChangeSource.Tasks); });
+        Intake.AddOpenItem(menu, new MenuItem(), () => task.SourceUrl.Length > 0 ? task.SourceUrl : task.Note);
+        TaskFiles.AddMenu(menu, task, () => this);
+        var focus = Pomodoro.MenuFor(task);
+        if (!task.IsDone) Add(focus.Text, focus.Act);
+        if (task.InBacklog)
+        {
+            Add("移到待處理", () => { task.InBacklog = false; task.SetColumn(0); Hub.Commit(ChangeSource.Tasks); });
+            if (BacklogCleanup.CountStale() > 0) Add("整理過期待辦池…", () => BacklogCleanup.Open(this));
+        }
         else Add("移回待辦池", () => { task.InBacklog = true; task.SetColumn(0); Hub.Commit(ChangeSource.Tasks); });
         menu.Items.Add(new Separator());
         Add("截止日設為今天", () => { task.DueDate = DateTime.Today; Hub.Commit(ChangeSource.Tasks); });

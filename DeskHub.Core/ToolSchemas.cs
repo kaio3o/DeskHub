@@ -152,7 +152,7 @@ static class ToolSchemas
         ("promote_note_to_task", "把隨手記轉成任務，預設保留原隨手記並放進待辦池。colorTag 是任務的色票。" + ColorRule, Obj(new()
         {
             ["noteId"] = Id(),
-            ["afterAction"] = OneOf(["keep", "delete"], "預設 keep；delete 會刪除原隨手記，無法復原。"),
+            ["afterAction"] = OneOf(["keep", "delete"], "預設 keep；delete 會刪除原隨手記，可透過 undo_last_action 復原。"),
             ["dueDate"] = Id("YYYY-MM-DD"),
             ["colorTag"] = OneOf(BoardColors, ColorRule),
             ["inBacklog"] = Bool("預設 true。"),
@@ -162,19 +162,25 @@ static class ToolSchemas
         {
             ["column"] = Column("0 待處理、1 進行中、2 已完成。待辦池的任務也算 0，可搭配 inBacklog 區分。"),
             ["inBacklog"] = Bool("true 只列待辦池。"),
+            ["inInbox"] = Bool("true 只列收件匣（待確認項目）。"),
+            ["source"] = Str(60, "依來源類型篩選（例如 bookmarklet、mcp、github、notion、gmail）。"),
             ["colorTag"] = OneOf(BoardColors, ColorRule),
             ["dueFrom"] = Id("截止日下限（含），YYYY-MM-DD。"),
             ["dueTo"] = Id("截止日上限（含），YYYY-MM-DD。"),
             ["query"] = Title("搜尋標題與備註，不分大小寫。"),
             ["limit"] = Limit(),
         })),
-        ("upsert_task", "有 id 就更新任務，沒有就新增（title 必填）。只覆寫有傳入的欄位；steps 會整份取代。" + ColorRule, Obj(new()
+        ("upsert_task", "有 id 就更新任務，沒有就新增（title 必填）。只覆寫有傳入的欄位；steps 會整份取代。新增時若帶 sourceId 或 sourceUrl，會自動防重複並回傳既有項目（duplicate: true）。" + ColorRule, Obj(new()
         {
             ["id"] = Id(),
             ["title"] = Title(),
             ["note"] = LongText(),
-            ["column"] = Column("0 待處理、1 進行中、2 已完成。只傳 column 會把任務移出待辦池。"),
+            ["column"] = Column("0 待處理、1 進行中、2 已完成。只傳 column 會把任務移出待辦池與收件匣。"),
             ["inBacklog"] = Bool("只傳 true 會把任務移回待辦池並回到 0。"),
+            ["inInbox"] = Bool("true 放入收件匣（待確認）；設為 false 代表已確認。"),
+            ["source"] = Str(60, "來源類型（例如 manual、bookmarklet、mcp、notion、gmail、github）。"),
+            ["sourceId"] = Id("來源端唯一識別碼，用於防重複。"),
+            ["sourceUrl"] = Str(2000, "來源網址，只收 http/https；無 sourceId 時也會用於防重複。"),
             ["dueDate"] = NullableDate(),
             ["dueTime"] = NullableTime(),
             ["colorTag"] = OneOf(BoardColors, ColorRule),
@@ -205,6 +211,29 @@ static class ToolSchemas
             ["fixedNodeIds"] = List(Id(), 1000, "不移動的節點。"),
             ["expectedRevision"] = Revision(),
         }, "boardId")),
+        ("create_child_board", "替白板上的節點建立子白板並回傳它的 boardId，之後用 apply_board_ops 填內容。節點已經有子白板時回傳原本那塊（created 為 false）。", Obj(new()
+        {
+            ["boardId"] = Id(),
+            ["nodeId"] = Id("要放子白板的節點，不能是群組。"),
+            ["expectedRevision"] = Revision(),
+        }, "boardId", "nodeId")),
+        ("search_all", "一次搜尋任務、隨手記（含封存）、所有白板與子白板的節點，不分大小寫。用空白隔開的關鍵字要全部出現。count 是總數，可能大於回傳筆數。", Obj(new()
+        {
+            ["query"] = Title(),
+            ["limit"] = Limit(),
+        }, "query")),
+        ("delete_item", "把一個任務或一則隨手記移到 DeskHub 的回收桶，使用者 30 天內可以還原。已同步到 Google 的任務，對應的行程也會移除。", Obj(new()
+        {
+            ["type"] = OneOf(["task", "note"]),
+            ["id"] = Id(),
+            ["expectedRevision"] = Revision(),
+        }, "type", "id")),
+        ("list_events", "唯讀列出 DeskHub 顯示的 Google 日曆行程，內容是上次同步的結果。全天行程的 end 是結束的隔天。", Obj(new()
+        {
+            ["from"] = Id("YYYY-MM-DD，預設今天。"),
+            ["to"] = Id("YYYY-MM-DD（含），預設和 from 同一天，最多 62 天。"),
+            ["limit"] = Limit(),
+        })),
         ("list_themes", "列出內建與自訂的外觀主題，以及目前使用中的是哪一款。", Obj([])),
         ("get_theme", "讀取一款主題的所有顏色、圓角、邊框與字型。", Obj(new() { ["themeId"] = Id("省略時讀取目前使用中的主題。") })),
         ("save_theme", "新增或修改自訂主題，只要傳想改的值。沒有 themeId 就新增一款（name 必填）；內建主題不能改，請用 basedOn 複製。存檔不會切換主題，但修改使用中的主題會立即生效。回傳的 contrastProblems 列出看不清楚的文字組合，請修正到清空為止。", Obj(new()
@@ -220,6 +249,8 @@ static class ToolSchemas
             ["expectedRevision"] = Revision(),
         })),
         ("apply_theme", "切換使用中的主題，DeskHub 開著時立即生效。", Obj(new() { ["themeId"] = Id() }, "themeId")),
+        ("list_undo", "列出最近的 AI 操作復原紀錄（最多保留 50 步），可查看任務、隨手記與白板的變更歷史。", Obj(new() { ["limit"] = Int(1, 50, "最多回傳幾筆，預設 20。") })),
+        ("undo_last_action", "復原最近一筆（或指定 id 的）AI 操作，包含任務、隨手記與白板的修改和刪除。AI 新增的項目會移到回收桶。內容在那之後又改過時不會動，回傳 REVISION_CONFLICT。", Obj(new() { ["id"] = Id("選填。指定要復原的紀錄 ID；省略時復原最新一筆。") })),
     ];
 
     public static JsonArray ListAll() => new([.. Tools.Select(t => new JsonObject
@@ -231,7 +262,7 @@ static class ToolSchemas
     })]);
 
     public static bool Exists(string name) => Tools.Any(t => t.Name == name);
-    public static bool IsReadOnly(string name) => name.StartsWith("list_") || name.StartsWith("get_");
+    public static bool IsReadOnly(string name) => name.StartsWith("list_") || name.StartsWith("get_") || name.StartsWith("search_");
 
     public static void Validate(string name, JsonObject args)
     {

@@ -47,6 +47,10 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         arrangeBtn.Margin = new Thickness(0, 0, 8, 0);
         DockPanel.SetDock(arrangeBtn, Dock.Right);
         topBar.Children.Add(arrangeBtn);
+        var readBtn = Ui.Btn("截圖轉文字", "\uE8D2", () => AddImageText(new Point(scroll!.HorizontalOffset + 60, scroll.VerticalOffset + 50)), "WsPill", "讀出剪貼簿圖片裡的文字；也可以直接在牆上按 Ctrl+V");
+        readBtn.Margin = new Thickness(0, 0, 8, 0);
+        DockPanel.SetDock(readBtn, Dock.Right);
+        topBar.Children.Add(readBtn);
         archiveBtn = Ui.Btn("封存的", "\uE7B8", () => NoteArchive.Open(Window.GetWindow(this)), "WsPill", "搜尋或放回封存的隨手記");
         archiveBtn.Margin = new Thickness(0, 0, 8, 0);
         DockPanel.SetDock(archiveBtn, Dock.Right);
@@ -62,7 +66,13 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
         {
             if (e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control || !boardHost.IsKeyboardFocused) return;
             e.Handled = true;
-            try { if (Clipboard.GetDataObject() is IDataObject data) AddIncoming(data, new Point(scroll!.HorizontalOffset + 60, scroll.VerticalOffset + 50)); }
+            var at = new Point(scroll!.HorizontalOffset + 60, scroll.VerticalOffset + 50);
+            try
+            {
+                if (Clipboard.GetDataObject() is not IDataObject data) return;
+                if (!Intake.Accepts(data) && Clipboard.ContainsImage()) AddImageText(at);
+                else AddIncoming(data, at);
+            }
             catch (System.Runtime.InteropServices.ExternalException) { } // 剪貼簿正被其他程式使用
         };
         boardHost.AllowDrop = true;
@@ -120,9 +130,18 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
 
     void ShowCount() => countText.Text = Hub.LiveNotes.Any() ? $"{Hub.LiveNotes.Count()} 張便利貼" : "還沒有便利貼，按右邊新增第一張，或把檔案、網址、文字拖進來。";
 
-    void AddIncoming(IDataObject data, Point at)
+    async void AddImageText(Point at)
     {
-        var notes = Intake.Read(data);
+        countText.Text = "正在讀圖片裡的文字…";
+        var (note, message) = await ImageText.FromClipboardAsync();
+        if (note != null) Place([note], at);
+        countText.Text = message;
+    }
+
+    void AddIncoming(IDataObject data, Point at) => Place(Intake.Read(data), at);
+
+    void Place(List<NoteItem> notes, Point at)
+    {
         for (var i = 0; i < notes.Count; i++)
         {
             var n = notes[i];
@@ -137,6 +156,18 @@ sealed class StickyBoardView : UserControl, IWorkspaceTabView
 
     static double WidthOf(NoteItem n) => Math.Clamp(n.Width, MinW, MaxW);
     static double HeightOf(NoteItem n) => Math.Clamp(n.Height, MinH, MaxH);
+
+    // 捲到這張紙條並開始編輯。
+    internal void Show(NoteItem note)
+    {
+        var at = Hub.LiveNotes.ToList().IndexOf(note);
+        if (at < 0) return;
+        Render(); // 重畫後紙條的順序和 LiveNotes 一致
+        UpdateLayout();
+        scroll.ScrollToHorizontalOffset(note.X - 60);
+        scroll.ScrollToVerticalOffset(note.Y - 60);
+        ((TextBox)((Grid)wall.Children[at]).Tag).Focus();
+    }
 
     void AddSticky()
     {

@@ -11,6 +11,8 @@
           MouseLeftButtonDown="RootMouseDown">
     <Border.ContextMenu>
       <ContextMenu Opened="RootMenuOpened">
+        <MenuItem Header="開啟工作站" FontWeight="SemiBold" Click="OpenWorkspaceClick"/>
+        <Separator/>
         <MenuItem x:Name="LockItem" Click="LockClick"/>
         <MenuItem Header="對齊到">
           <MenuItem Header="左上" Tag="-1,-1" Click="AlignClick"/>
@@ -137,6 +139,9 @@
                 <Ellipse x:Name="GoogleDot" Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center"/>
                 <TextBlock x:Name="GoogleText" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
               </StackPanel>
+            </Button>
+            <Button x:Name="FocusPill" Click="FocusPillClick" Visibility="Collapsed" Margin="8,0,0,0" Padding="11,3" MinHeight="28" ToolTip="停止番茄鐘">
+              <TextBlock x:Name="FocusText" FontSize="13" FontWeight="SemiBold" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
             </Button>
           </StackPanel>
         </DockPanel>

@@ -12,9 +12,13 @@ class Settings
     public bool Locked { get; set; } = true;
     public bool ConfirmDelete { get; set; } = true;
     public bool Notify { get; set; } = true;
+    public bool DailyPlan { get; set; } = true;
+    public DateTime? LastPlanMorning { get; set; }
+    public DateTime? LastPlanEvening { get; set; }
     public string CaptureHotkey { get; set; } = QuickCapture.Hotkeys[0]; // 空字串代表不使用
     public bool WorkspaceHideOnClose { get; set; } = false; // 預設關閉直接 Close() 釋放；開啟則隱藏至背景保留快取
     public string LastBoardId { get; set; } = "";
+    public bool BoardMap { get; set; } = true; // 白板右下角的小地圖
     public bool SidebarOpen { get; set; } // 工作站側邊欄上次拉開還是收起
     public string Theme { get; set; } = ThemeFiles.DefaultId;
     public string? AccentOverride { get; set; } // null 或空字串代表使用該主題預設強調色
@@ -26,6 +30,13 @@ class Settings
     public bool GoogleSyncTodo { get; set; } = true;
     public bool GoogleShowEvents { get; set; } = true;
     public DateTime? GoogleLastSyncAt { get; set; }
+    public bool BookmarkletEnabled { get; set; } // 複製書籤程式碼時才啟用，沒用到的人不必開著連接埠
+    public int BookmarkletPort { get; set; } = BookmarkletServer.DefaultPort;
+    public string BookmarkletToken { get; set; } = "";
+    public bool GoogleTasksImport { get; set; } // 需要多一項授權，勾選後才要求
+    public bool GitHubImport { get; set; }
+    public Dictionary<string, HashSet<string>> ImportSeen { get; set; } = []; // 來源 → 看過而且還沒關閉的項目
+    public Dictionary<string, string> BoardTexts { get; set; } = []; // 白板 → 文字檔路徑
 
     public static string GetTopologyKey()
     {

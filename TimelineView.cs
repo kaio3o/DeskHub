@@ -174,7 +174,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
 
     void AddRows(DateTime first, DateTime last, bool atTop)
     {
-        var tasks = Hub.Tasks.ToLookup(t => t.DueDate?.Date ?? (t.IsDone ? t.CompletedAt?.Date : null));
+        var tasks = Hub.LiveTasks.ToLookup(t => t.DueDate?.Date ?? (t.IsDone ? t.CompletedAt?.Date : null));
         var at = atTop ? 0 : rows.Count;
         for (var d = first; d <= last; d = d.AddDays(1), at++)
         {
