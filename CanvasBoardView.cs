@@ -168,10 +168,11 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         row.Children.Add(zoomText);
         row.Children.Add(Ui.Btn(null, "\uE710", () => ZoomByStep(1.25), "WsGhost", "放大"));
         row.Children.Add(Ui.Btn(null, "\uE9A6", FitView, "WsGhost", "顯示整塊白板（Ctrl+9）。按住中鍵或 Space 可拖動畫布"));
-        row.Children.Add(Ui.Btn(null, "\uE707", ToggleMap, "WsGhost", "顯示或隱藏小地圖"));
         row.Children.Add(Ui.Separator());
         row.Children.Add(Ui.Btn(null, "\uE765", ShowKeyHelp, "WsGhost", "快速鍵"));
         row.Children.Add(Ui.Btn(null, "\uE74D", CleanupUnusedAttachments, "WsGhost", "清理沒有任何白板或任務使用的附件"));
+        row.Children.Add(Ui.Separator());
+        row.Children.Add(mapButton = Ui.Btn(null, "\uE707", ToggleMap, "WsGhost", "顯示或隱藏小地圖"));
 
         var dock = Ui.Float(row, 22, 6);
         dock.HorizontalAlignment = HorizontalAlignment.Center;

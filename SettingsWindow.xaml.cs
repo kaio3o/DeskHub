@@ -256,6 +256,14 @@ public partial class SettingsWindow : Window
         Settings.Current.Save();
     }
 
+    void ShortcutsClick(object sender, RoutedEventArgs e)
+    {
+        ShortcutsHost.Child ??= Shortcuts.List();
+        var show = ShortcutsHost.Visibility != Visibility.Visible;
+        ShortcutsHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ShortcutsBtn.Content = show ? "收合" : "顯示全部";
+    }
+
     void HotkeyChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ready || HotkeyBox.SelectedIndex < 0) return;

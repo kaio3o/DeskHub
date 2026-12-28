@@ -55,6 +55,11 @@ sealed partial class CanvasBoardView
             RenameCurrentBoard();
         });
         menu.Item("建立副本", "\uF413", () => DuplicateBoard(entry));
+        menu.Item("用 VS Code 開啟", "\uE943", () =>
+        {
+            SwitchToTopBoard(entry);
+            if (board.Id == entry.Id) OpenInCode();
+        });
         AddExportMenu(menu, () =>
         {
             SwitchToTopBoard(entry);

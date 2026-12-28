@@ -176,7 +176,7 @@
     </Setter>
   </Style>
 
-  <!-- 側邊欄導覽：圖示固定在收起時的 72px 內置中，文字在右邊，展開才看得到 -->
+  <!-- 側邊欄導覽：圖示固定在收起時的 72px 內置中，文字在右邊，跟著側邊欄標題一起淡入淡出 -->
   <Style x:Key="WsNav" TargetType="RadioButton">
     <Setter Property="Height" Value="48"/>
     <Setter Property="Cursor" Value="Hand"/>
@@ -191,7 +191,7 @@
             <TextBlock Text="{TemplateBinding Tag}" FontFamily="{DynamicResource GlyphFont}" FontSize="18" Width="72" TextAlignment="Center"
                        HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="{TemplateBinding Foreground}"/>
             <TextBlock Text="{TemplateBinding Content}" FontSize="{TemplateBinding FontSize}" Margin="72,0,0,0" VerticalAlignment="Center"
-                       Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}"/>
+                       Opacity="{Binding Opacity}" Foreground="{TemplateBinding Foreground}" FontWeight="{TemplateBinding FontWeight}"/>
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">

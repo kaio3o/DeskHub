@@ -21,8 +21,11 @@
                         UseAeroCaptionButtons="False"/>
   </shell:WindowChrome.WindowChrome>
   <Grid x:Name="Frame" Background="{DynamicResource WsBase}">
-    <Grid x:Name="PageArea" Margin="288,0,0,0">
-      <Grid.RenderTransform><TranslateTransform x:Name="PageShift"/></Grid.RenderTransform>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto"/>
+      <ColumnDefinition Width="*"/>
+    </Grid.ColumnDefinitions>
+    <Grid x:Name="PageArea" Grid.Column="1" ClipToBounds="True">
       <Grid.RowDefinitions>
         <RowDefinition Height="40"/>
         <RowDefinition Height="*"/>
@@ -37,12 +40,13 @@
     </Grid>
 
     <Border x:Name="Sidebar" Width="288" HorizontalAlignment="Left" Background="{DynamicResource WsRail}"
-            BorderBrush="{DynamicResource Divider}" BorderThickness="0,0,1,0" ClipToBounds="True">
+            BorderBrush="{DynamicResource Divider}" BorderThickness="0,0,1,0" ClipToBounds="True"
+            DataContext="{Binding ElementName=SideHead}">
       <Grid>
         <DockPanel>
           <Grid DockPanel.Dock="Top" Height="64" Margin="0,8,0,6">
             <Image x:Name="Logo" Width="32" Height="32" HorizontalAlignment="Left" Margin="20,0,0,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <Grid x:Name="SideHead" Margin="68,0,16,0" VerticalAlignment="Center">
+            <Grid x:Name="SideHead" Margin="68,0,0,0" Width="200" HorizontalAlignment="Left" VerticalAlignment="Center">
               <TextBlock Text="DeskHub" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource Text}"/>
             </Grid>
           </Grid>
@@ -73,7 +77,7 @@
                 <TextBlock x:Name="TodayDay" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource Text}" HorizontalAlignment="Center"/>
               </StackPanel>
             </Border>
-            <Border x:Name="CalendarHost" Padding="14,4,14,4" VerticalAlignment="Top"/>
+            <Border x:Name="CalendarHost" Width="287" HorizontalAlignment="Left" Padding="14,4,14,4" VerticalAlignment="Top"/>
           </Grid>
         </DockPanel>
         <Thumb x:Name="SideGrip" Style="{StaticResource WsSideGrip}" HorizontalAlignment="Right" VerticalAlignment="Stretch"
@@ -81,6 +85,6 @@
       </Grid>
     </Border>
 
-    <Border x:Name="Scrim" Background="#000000" Opacity="0" IsHitTestVisible="False"/>
+    <Border x:Name="Scrim" Grid.ColumnSpan="2" Background="#000000" Opacity="0" IsHitTestVisible="False"/>
   </Grid>
 </Window>

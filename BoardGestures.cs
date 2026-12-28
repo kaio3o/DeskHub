@@ -41,7 +41,7 @@ sealed partial class CanvasBoardView
         viewFrom = worldTransform.Matrix;
         viewTo = to;
         SaveViewportIntoBoard();
-        if (!Motion.On || !IsLoaded) { StepView(1); return; }
+        if (!Motion.On || !IsLoaded || ms <= 0) { StepView(1); return; } // 0 毫秒時進度值沒有變化，不會觸發 StepView
         Motion.To(this, ViewProgressProperty, 1, ms, 0);
     }
 
@@ -187,6 +187,8 @@ sealed partial class CanvasBoardView
         var menu = Ui.Menu();
         Point at = new(120, 120);
         menu.Opened += (_, _) => at = ScreenToCanvas(Mouse.GetPosition(viewport));
+        menu.Item("用 VS Code 開啟", "\uE943", OpenInCode);
+        menu.Items.Add(new Separator());
         menu.Item("新增任務", "\uE73A", () => CreateNode("task", "新待處理任務", at));
         menu.Item("新增文字", "\uE8D2", () => CreateNode("text", "設計備忘", at));
         menu.Item("新增群組", "\uE8B7", () => CreateEmptyGroup(at));
@@ -200,7 +202,6 @@ sealed partial class CanvasBoardView
         menu.Items.Add(new Separator());
         AddExportMenu(menu);
         menu.Item("匯入白板…", "\uE8B5", ImportBoard);
-        menu.Item("用文字檔畫白板…", "\uE70F", NewTextBoard);
         return menu;
     }
 
