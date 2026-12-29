@@ -10,15 +10,15 @@ namespace DeskHub;
 // 只看今天時是一條有鐘點的軸；看多天時一天一格，因為一格太窄，畫出鐘點反而看不懂。
 sealed class TimeAxis : UserControl
 {
-    sealed record Item(DateTime Start, DateTime End, bool AllDay, string When, string Title, string Tip, Brush Color, Action Go);
+    sealed record Item(DateTime Start, DateTime End, bool AllDay, string When, string Title, string Tip, Brush Color, Action Go, bool IsTask = false);
 
     static readonly (int Days, string Name)[] Ranges = [(1, "今天"), (3, "3 天"), (7, "一週"), (14, "兩週")];
     const int MaxLanes = 6, MaxPerDay = 3;
-    const double Top = 30, LaneHeight = 36, MaxLabel = 260;
+    const double Top = 40, LaneHeight = 40, CellGap = 12, MaxLabel = 260;
 
     readonly Canvas canvas = new() { ClipToBounds = true };
     readonly WrapPanel allDay = new();
-    readonly Grid grid = new();
+    readonly Grid grid = new() { Margin = new Thickness(0, 0, -CellGap, -CellGap) }; // 每格右邊和下面都留間距，最外圈的往外推掉，格子才會一樣寬
     readonly StackPanel picker = new() { Orientation = Orientation.Horizontal };
     readonly TextBlock more = new() { FontSize = 12, Margin = new Thickness(0, 6, 0, 0) };
 
@@ -72,7 +72,7 @@ sealed class TimeAxis : UserControl
         {
             var at = task.DueAt ?? day;
             var when = $"{task.DueClock} 截止".Trim();
-            items.Add(new(at, task.DueAt ?? day.AddDays(1), task.DueAt == null, when, task.Title, $"{task.Title}\n{day:M/d} {when}", Ui.Res("Accent"), () => WorkspaceWindow.OpenTask(task)));
+            items.Add(new(at, task.DueAt ?? day.AddDays(1), task.DueAt == null, when, task.Title, $"{task.Title}\n{day:M/d} {when}", Ui.Res("Accent"), () => WorkspaceWindow.OpenTask(task), IsTask: true));
         }
         return [.. items.OrderByDescending(i => i.AllDay).ThenBy(i => i.Start)];
     }
@@ -104,15 +104,15 @@ sealed class TimeAxis : UserControl
     {
         var body = new StackPanel
         {
-            Margin = new Thickness(8, 4, 8, 5),
+            Margin = new Thickness(9, 1, 0, 1),
             Children =
             {
                 new TextBlock { Text = item.When, FontSize = 11, Foreground = Ui.Res("Subtle"), TextTrimming = TextTrimming.CharacterEllipsis },
                 new TextBlock { Text = item.Title, FontSize = 12.5, Foreground = Ui.Res("Text"), TextTrimming = TextTrimming.CharacterEllipsis },
             },
         };
-        var bar = new Border { Width = 3, Background = item.Color, CornerRadius = new CornerRadius(1.5), Margin = new Thickness(3, 5, 0, 5) };
-        return Clickable(new Border { CornerRadius = new CornerRadius(7), Background = Ui.Res("CardHover"), Margin = new Thickness(0, 0, 0, 5), Child = new DockPanel { Children = { bar, body } } }, item);
+        var bar = new Border { Width = 3, Background = item.Color, CornerRadius = new CornerRadius(1.5) };
+        return Clickable(new Border { Background = Brushes.Transparent, Margin = new Thickness(0, 0, 0, 10), Child = new DockPanel { Children = { bar, body } } }, item);
     }
 
     void DrawGrid()
@@ -131,7 +131,7 @@ sealed class TimeAxis : UserControl
             count += items.Count;
             var week = "日一二三四五六"[(int)day.DayOfWeek];
             var date = Ui.Btn(i == 0 ? $"今天 {day:M/d}" : $"週{week} {day:M/d}", null, () => DayPicked?.Invoke(day), "WsGhost", "在時間線看這一天");
-            date.HorizontalAlignment = HorizontalAlignment.Left;
+            (date.HorizontalAlignment, date.Margin) = (HorizontalAlignment.Left, new Thickness(-HomeView.GhostPad, 0, 0, 4));
             date.Foreground = Ui.Res(i == 0 ? "Accent" : items.Count > 0 ? "Text" : "Subtle");
             var cell = new StackPanel { Children = { date } };
             bool Over(Item item) => !item.AllDay && item.End < DateTime.Now;
@@ -141,12 +141,17 @@ sealed class TimeAxis : UserControl
                 if (Over(item)) chip.Opacity = 0.5;
                 cell.Children.Add(chip);
             }
-            if (items.Count > MaxPerDay) cell.Children.Add(Ui.Btn($"還有 {items.Count - MaxPerDay} 項", null, () => DayPicked?.Invoke(day), "WsGhost", "在時間線看這一天"));
+            if (items.Count > MaxPerDay)
+            {
+                var rest = Ui.Btn($"還有 {items.Count - MaxPerDay} 項", null, () => DayPicked?.Invoke(day), "WsGhost", "在時間線看這一天");
+                (rest.HorizontalAlignment, rest.Margin) = (HorizontalAlignment.Left, new Thickness(-HomeView.GhostPad, -4, 0, 0));
+                cell.Children.Add(rest);
+            }
             var frame = new Border
             {
                 MinHeight = 96,
-                Margin = new Thickness(0, 0, (i + 1) % columns == 0 ? 0 : 6, 6),
-                Padding = new Thickness(5, 3, 5, 2),
+                Margin = new Thickness(0, 0, CellGap, CellGap),
+                Padding = new Thickness(12, 6, 8, 4),
                 CornerRadius = new CornerRadius(10),
                 BorderThickness = new Thickness(1),
                 BorderBrush = Ui.Res(i == 0 ? "Accent" : "OutlineVariant"),
@@ -165,12 +170,13 @@ sealed class TimeAxis : UserControl
         canvas.Children.Clear();
         allDay.Children.Clear();
         var now = DateTime.Now;
-        var items = On(now.Date);
+        // 今天截止、沒寫時間的任務就在下面的「今天」清單，這裡不重複列
+        var items = On(now.Date).Where(i => !i.AllDay || !i.IsTask).ToList();
         foreach (var item in items.Where(i => i.AllDay))
         {
             var chip = Chip(item);
             chip.MaxWidth = 240;
-            chip.Margin = new Thickness(0, 0, 6, 8);
+            chip.Margin = new Thickness(0, 0, HomeView.Gap, 12);
             allDay.Children.Add(chip);
         }
 
@@ -184,7 +190,7 @@ sealed class TimeAxis : UserControl
 
         var boxes = timed.Select(item =>
         {
-            var label = new TextBlock { FontSize = 12.5, Foreground = Ui.Res("Text"), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = MaxLabel };
+            var label = new TextBlock { FontSize = 12.5, FontFamily = FontFamily, Foreground = Ui.Res("Text"), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = MaxLabel };
             label.Inlines.Add(new System.Windows.Documents.Run(item.When + "  ") { Foreground = Ui.Res("Subtle") });
             label.Inlines.Add(item.Title);
             label.Measure(new Size(MaxLabel, LaneHeight));
@@ -192,8 +198,10 @@ sealed class TimeAxis : UserControl
             var left = At(item.Start);
             var length = Math.Max(At(item.End) - left, 6);
             left = Math.Min(left, width - length);
-            // 色塊的長度就是真正的時間；名稱放不進去就寫在右邊，右邊沒位置才寫左邊
-            var text = length >= need + 18 ? left + 10 : left + length + 6 + need <= width ? left + length + 6 : Math.Max(0, left - 6 - need);
+            // 色塊的長度就是真正的時間；名稱放不進去就寫在右邊，右邊沒位置或會壓到現在線才寫左邊
+            var (after, before) = (left + length + 6, left - 6 - need);
+            bool OnNow(double x) => x < At(now) && x + need > At(now);
+            var text = length >= need + 18 ? left + 10 : after + need <= width && !(OnNow(after) && before >= 0 && !OnNow(before)) ? after : Math.Max(0, before);
             var x = Math.Min(left, text);
             return (Item: item, Label: label, Left: left, Length: length, Text: text, X: x, Width: Math.Max(left + length, text + need) - x);
         }).OrderBy(b => b.X).ThenByDescending(b => b.Width).ToList();
@@ -206,21 +214,24 @@ sealed class TimeAxis : UserControl
             Canvas.SetTop(element, y);
             canvas.Children.Add(element);
         }
-        Border Fill(double w, string color, double opacity) => new() { Width = w, Height = canvas.Height - Top, Background = Ui.Res(color), Opacity = opacity, IsHitTestVisible = false };
+        Border Fill(double w, double h, string color) => new() { Width = w, Height = h, Background = Ui.Res(color), IsHitTestVisible = false };
 
-        var clock = new Border { Background = Ui.Res("Accent"), CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 1, 8, 2), Child = new TextBlock { Text = $"現在 {now:HH:mm}", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("AccentText") } };
+        // 頁首已經有時鐘，這裡只標位置
+        var clock = new TextBlock { Text = "現在", FontSize = 12, FontFamily = FontFamily, FontWeight = FontWeights.SemiBold, Foreground = Ui.Res("Accent") };
         clock.Measure(new Size(width, Top));
         var clockAt = Math.Clamp(At(now) - clock.DesiredSize.Width / 2, 0, Math.Max(0, width - clock.DesiredSize.Width));
 
-        Put(Fill(At(now), "OutlineVariant", 0.25), 0, Top); // 已經過去的時間
+        // 像一把尺：橫線加刻度，過去的那段用強調色；刻度不往下畫，才不會穿過文字
+        Put(Fill(width, 1, "OutlineVariant"), 0, Top - 8);
+        for (var t = from; t < to; t = t.AddHours(1)) Put(Fill(1, t.Hour % 2 == from.Hour % 2 ? 8 : 4, "OutlineVariant"), At(t), Top - 8);
+        Put(Fill(At(now), 2, "Accent"), 0, Top - 9);
         for (var t = from; t < to; t = t.AddHours(2))
         {
-            Put(Fill(1, "OutlineVariant", 1), At(t), Top);
-            if (At(t) + 42 > clockAt && At(t) < clockAt + clock.DesiredSize.Width) continue; // 讓位給現在時間
-            Put(new TextBlock { Text = $"{t:HH:mm}", FontSize = 12, Foreground = Ui.Res("Subtle") }, At(t), 4);
+            if (At(t) + 42 > clockAt && At(t) < clockAt + clock.DesiredSize.Width + 6) continue; // 讓位給「現在」
+            Put(new TextBlock { Text = $"{t:HH:mm}", FontSize = 12, Foreground = Ui.Res("Subtle") }, At(t), 5);
         }
-        Put(Fill(2, "Accent", 1), Math.Min(At(now), width - 2), Top); // 先畫，才不會壓在字上
-        Put(clock, clockAt, 3);
+        Put(Fill(2, canvas.Height - Top + 9, "Accent"), Math.Min(At(now), width - 2), Top - 9); // 先畫，才不會壓在字上
+        Put(clock, clockAt, 5);
 
         for (var i = 0; i < boxes.Count; i++)
         {
@@ -233,7 +244,8 @@ sealed class TimeAxis : UserControl
             if (box.Length > 12) block.Children.Add(new Border { Width = 4, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(2), Background = box.Item.Color });
             Put(Clickable(block, box.Item), box.Left, y);
             box.Label.Opacity = opacity;
-            Put(Clickable(box.Label, box.Item), box.Text, y + 5);
+            var outside = box.Text < box.Left || box.Text >= box.Left + box.Length; // 寫在色塊外的墊一層底，現在線才不會穿過字
+            Put(Clickable(new Border { Background = outside ? Ui.Res("WsBase") : null, Child = box.Label }, box.Item), box.Text, y + 5);
         }
         var hidden = lanes.Count(l => l >= MaxLanes);
         Say(timed.Count == 0 ? "今天沒有排定時間的安排。" : hidden > 0 ? $"還有 {hidden} 項放不下，到時間線看完整內容。" : "");

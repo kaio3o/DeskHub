@@ -359,22 +359,25 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
         return row;
     }
 
-    internal static UIElement BuildEventCard(GoogleEvent ev)
+    // flat：首頁的清單用。沒有卡片底，名稱和任務對齊，時間放右邊。
+    internal static Border BuildEventCard(GoogleEvent ev, bool flat = false)
     {
         var row = new DockPanel();
-        row.Children.Add(new Border { Width = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 12, 0), Background = Palette.Event(ev) });
-        row.Children.Add(new TextBlock
+        row.Children.Add(new Border { Width = 4, CornerRadius = new CornerRadius(2), Margin = flat ? new Thickness(7, 0, 17, 0) : new Thickness(0, 0, 12, 0), Background = Palette.Event(ev) });
+        var time = new TextBlock
         {
             Text = ev.IsAllDay ? "全天" : $"{ev.Start:HH:mm}–{ev.End:HH:mm}",
-            Width = 88,
+            Width = flat ? double.NaN : 88,
             FontSize = 12.5,
             Foreground = Ui.Res("Subtle"),
             VerticalAlignment = VerticalAlignment.Center,
-        });
+        };
+        if (flat) DockPanel.SetDock(time, Dock.Right);
+        row.Children.Add(time);
         if (ev.MeetingUrl.Length > 0)
         {
             var join = Ui.Btn("加入會議", null, () => EventActions.OpenUrl(ev.MeetingUrl), "WsPill", ev.MeetingUrl);
-            join.Margin = new Thickness(10, -4, -4, -4);
+            join.Margin = new Thickness(10, -4, flat ? 12 : -4, -4);
             DockPanel.SetDock(join, Dock.Right);
             row.Children.Add(join);
         }
@@ -411,7 +414,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
         return card;
     }
 
-    internal static UIElement BuildTaskCard(TodoTask task)
+    internal static Border BuildTaskCard(TodoTask task, bool flat = false)
     {
         var isDone = task.IsDone;
         var isDoing = !isDone && task.Column == 1;
@@ -446,7 +449,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var openBoard = Ui.Btn(null, "\uF003", () => WorkspaceWindow.OpenTask(task), "WsGhost", "開啟白板");
-        openBoard.Margin = new Thickness(6, 0, 0, 0);
+        openBoard.Margin = new Thickness(6, -3, flat ? -8 : 0, -3); // 首頁讓圖示本身對齊右緣
         actions.Children.Add(openBoard);
 
         var (statusLabel, pillBgKey, pillFgKey) = isDone

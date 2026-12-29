@@ -531,7 +531,7 @@ sealed partial class CanvasBoardView
             ctrl = Keyboard.Modifiers == ModifierKeys.Control; // 和節點一樣：點擊加選，拖曳複製
             if (!ctrl && e.ClickCount == 2)
             {
-                RenameGroup(group);
+                if (!JumpToOutline(group)) RenameGroup(group);
                 return;
             }
             if (!ctrl)

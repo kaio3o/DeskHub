@@ -685,6 +685,20 @@ public partial class App : Application
         Hub.Tasks.AddRange([task, mail]);
         ok &= HomeView.TodayTasks().Contains(task) && !HomeView.TodayTasks().Contains(mail);
 
+        // 今天的清單超過三項才能捲，還有項目的那一側變透明；做完的算進進度
+        WorkspaceWindow.Open("home");
+        var home = WorkspaceWindow.HomeViewForTest!;
+        ok &= home.FadesAt(0) == (false, false);
+        var more = Enumerable.Range(0, 5).Select(i => new TodoTask { Title = $"多 {i}", DueDate = DateTime.Today }).ToList();
+        Hub.Tasks.AddRange(more);
+        ok &= home.FadesAt(0) == (false, true) && home.FadesAt(40) == (true, true) && home.FadesAt(9999) == (true, false);
+        var doneBefore = HomeView.DoneToday();
+        more[0].SetColumn(2);
+        (more[1].Column, more[1].CompletedAt) = (2, DateTime.Now.AddDays(-1));
+        ok &= HomeView.DoneToday() == doneBefore + 1;
+        Hub.Tasks.RemoveAll(more.Contains);
+        WorkspaceWindow.ForceClose();
+
         // 真的開出來，每種範圍都畫一次
         var days = Settings.Current.HomeDays;
         foreach (var range in new[] { 1, 3, 7, 14 })
@@ -863,6 +877,12 @@ public partial class App : Application
             view.TypeOutline(next);
             ok &= view.OutlineProblem == null && view.DrawnInFull();
         }
+        // 箭頭後面列出名稱：重複的和自己不列，接著打字會篩選，對不上就收起來
+        view.TypeOutline("# 名\r\n\r\n- 甲乙\r\n  - [x] 丙\r\n- 同\r\n- 同\r\n\r\n## 區\r\n- 丁\r\n\r\n");
+        ok &= view.JumpLine("丙") == 4 && view.JumpLine("區") == 8 && view.JumpLine("丁") == 9;
+        ok &= view.TypeLink("甲乙").Count == 0 && view.TypeLink(" ->").SequenceEqual(["丙", "丁"]) && view.TypeLink(" ").Count == 2 && view.TypeLink("丁").SequenceEqual(["丁"]);
+        ok &= view.PressOutline(System.Windows.Input.Key.Enter).EndsWith("\r\n甲乙 -> 丁") && view.TypeLink(" ->").SequenceEqual(["甲乙", "丙"]) && view.PressOutline(System.Windows.Input.Key.Enter).EndsWith("-> 丁 -> 甲乙");
+        ok &= view.TypeLink("\n丙 -> 新").Count == 0 && view.PressOutline(System.Windows.Input.Key.Enter).EndsWith("新\r\n") && view.TypeLink("- 戊").Count == 0 && view.PressOutline(System.Windows.Input.Key.Enter).EndsWith("- 戊\r\n- ") && view.PressOutline(System.Windows.Input.Key.Tab).EndsWith("\r\n  - ");
         view.UndoBoard();
         ok &= Titles().SequenceEqual(start) && view.TypeOutline(null).Contains("  - 丙改");
         var outside = BoardStore.LoadBoard(id);

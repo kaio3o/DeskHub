@@ -68,7 +68,7 @@ static partial class Intake
         {
             if (WebUrl(text.Trim()) is not { } url || await TitleAsync(url) is not { Length: > 0 } title) return;
             // 重畫會打斷正在進行的拖曳和打字
-            while (Mouse.LeftButton == MouseButtonState.Pressed || Keyboard.FocusedElement is TextBox { Name: not "InputBox" }) await Task.Delay(300);
+            while (Mouse.LeftButton == MouseButtonState.Pressed || Keyboard.FocusedElement is TextBox { Name: not "InputBox" } or ICSharpCode.AvalonEdit.Editing.TextArea) await Task.Delay(300);
             rename(title);
         }
         catch (Exception e) { Log.Write("補上網頁標題失敗", e); } // async void 沒有人接例外，漏出去整個程式會關閉

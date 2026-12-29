@@ -121,7 +121,7 @@ static class LocalIpcServer
         ComponentDispatcher.IsThreadModal
         || Mouse.Captured != null
         || Mouse.LeftButton == MouseButtonState.Pressed
-        || Keyboard.FocusedElement is TextBox { Name: not "InputBox" };
+        || Keyboard.FocusedElement is TextBox { Name: not "InputBox" } or ICSharpCode.AvalonEdit.Editing.TextArea;
 
     static JsonObject Run(string name, JsonObject args)
     {

@@ -267,7 +267,8 @@ public partial class MainWindow
         e.Handled = true;
     }
 
-    void RenderGooglePill()
+    // 桌面層和首頁共用
+    internal static (string Text, string Dot, string Tip) GoogleState()
     {
         string text, dot, tip;
         if (!GoogleCalendarService.IsConnected) (text, dot, tip) = ("連結 Google 日曆", "Faint", "開啟設定連結 Google 帳號");
@@ -276,23 +277,31 @@ public partial class MainWindow
         else if (GoogleCalendarService.LastError != "") (text, dot, tip) = ("同步失敗", "Error", GoogleCalendarService.LastError + "\n點一下重試");
         else (text, dot, tip) = ("已同步 Google 日曆", "Blue",
             Settings.Current.GoogleLastSyncAt is DateTime at ? $"上次同步 {at:M/d HH:mm}，點一下立即同步" : "點一下立即同步");
+        return (text, dot, tip);
+    }
+
+    void RenderGooglePill()
+    {
+        var (text, dot, tip) = GoogleState();
         GoogleText.Text = text;
         GoogleText.Foreground = GoogleCalendarService.IsConnected ? Res("GooglePillText") : Res("Subtle");
         GoogleDot.Fill = Res(dot);
         GooglePill.ToolTip = tip;
     }
 
-    async void GooglePillClick(object sender, RoutedEventArgs e)
+    void GooglePillClick(object sender, RoutedEventArgs e) => PressGoogle(GooglePill, (text, error) => ShowHint(text, error: error));
+
+    internal static async void PressGoogle(Button pill, Action<string, bool> say)
     {
         if (!GoogleCalendarService.IsConnected) { SettingsWindow.Open(); return; }
         if (GoogleCalendarService.IsSyncing) return;
         if (GoogleCalendarService.NeedsReconnect)
         {
-            GooglePill.IsEnabled = false; // 等瀏覽器授權時不要再開一次
-            ShowHint("已開啟瀏覽器，請完成 Google 授權…");
+            pill.IsEnabled = false; // 等瀏覽器授權時不要再開一次
+            say("已開啟瀏覽器，請完成 Google 授權…", false);
             var (ok, message) = await GoogleCalendarService.ConnectAsync();
-            GooglePill.IsEnabled = true;
-            ShowHint(message, error: !ok);
+            pill.IsEnabled = true;
+            say(message, !ok);
             return;
         }
         await GoogleCalendarService.SyncAllAsync();
