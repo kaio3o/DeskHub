@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace DeskHub.Mcp;
@@ -58,9 +59,27 @@ static class Router
 
     static JsonObject WithMode(string mode, JsonObject result)
     {
+        // 最外層的欄位都留著（空的 errors、events 有意義），裡面每一筆的空值才省略。
+        foreach (var (_, value) in result) DropEmpty(value);
         result.Insert(0, "mode", mode);
         return result;
     }
+
+    // 省 token：null、""、false、[] 不寫出來。revision 早就用完整內容算好了，不受影響。
+    static void DropEmpty(JsonNode? node)
+    {
+        if (node is JsonArray list) foreach (var item in list) DropEmpty(item);
+        if (node is not JsonObject obj) return;
+        foreach (var key in obj.Where(p => IsEmpty(p.Value)).Select(p => p.Key).ToList()) obj.Remove(key);
+        foreach (var (_, value) in obj) DropEmpty(value);
+    }
+
+    static bool IsEmpty(JsonNode? value) => value switch
+    {
+        null or JsonArray { Count: 0 } => true,
+        JsonValue v => v.GetValueKind() == JsonValueKind.False || v.GetValueKind() == JsonValueKind.String && (string?)v == "",
+        _ => false,
+    };
 
     sealed class OfflineData : IHubData
     {

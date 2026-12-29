@@ -138,6 +138,14 @@ DeskHub/
 - 所有 `tools/call` 成功回應一律包含：
   - `mode`: `"live-ipc"` | `"offline-file"`
   - `warning`: 選填字串（例如資料檔損壞已自動備份、或離線模式提示）
+- 為了省 token，最外層以下的欄位若是 `null`、`""`、`false` 或 `[]` 就不寫出來（數字 `0` 會保留）；下方列的是完整欄位。`revision` 依完整內容計算，不受影響。省略在 `DeskHub.Mcp` 端進行，Named Pipe 上仍是完整資料。
+
+### 命令列（只能讀）
+
+`DeskHub.Mcp.exe call <工具> [key=value ...]`：只接受 `list_*`、`get_*`、`search_*`，和 MCP 共用驗證、路由與回傳內容。
+
+- 成功時 stdout 輸出一行 JSON、結束碼 `0`；失敗時 stderr 輸出 `代碼: 說明`、結束碼 `1`。導向管線或檔案時固定為 UTF-8。
+- 不開放寫入：修改走 MCP，AI 工具才能逐項控管權限。
 
 ---
 
@@ -191,7 +199,7 @@ DeskHub/
 - 回傳：`{ mode, count, tasks: [{ id, title, column, inBacklog, inInbox, source, sourceId, sourceUrl, dueDate, dueTime, completedAt, note, steps: [{ name, done }], colorTag, repeat, revision }] }`
 
 #### `upsert_task`
-- 參數：`id?: string`（有傳則更新，無傳則新增）、`title?: string`、`note?: string`、`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`inInbox?: boolean`、`source?: string`、`sourceId?: string`、`sourceUrl?: string`、`dueDate?: string | null`、`dueTime?: string | null (HH:mm)`、`colorTag?: BoardColorTag`、`steps?: [{ name: string, done: boolean }]`、`repeat?: "" | "daily" | "weekly" | "monthly" | "review"`、`expectedRevision?: string`
+- 參數：`id?: string`（有傳則更新，無傳則新增）、`title?: string`、`note?: string`、`column?: 0 | 1 | 2`、`inBacklog?: boolean`、`inInbox?: boolean`、`source?: string`、`sourceId?: string`、`sourceUrl?: string`、`dueDate?: string | null`、`dueTime?: string | null (HH:mm)`、`colorTag?: BoardColorTag`、`steps?: [{ name: string, done?: boolean (default false) }]`、`repeat?: "" | "daily" | "weekly" | "monthly" | "review"`、`expectedRevision?: string`
 - 規則：新增時 `title` 必填；`dueTime` 要有截止日，清掉 `dueDate` 會一起清掉；`column` 變更時自動維護 `CompletedAt`（與 `TodoTask.SetColumn` 一致）。重複任務設成 `column: 2` 時記為完成一次，並回到 0、把 `dueDate` 推到下一次；同一天再設一次不會多跳。新增時若帶 `sourceId` 或 `sourceUrl`，會套用防重複比對。`source` 省略時存成 `mcp`；`sourceUrl` 只收 http/https。命中既有項目時不修改，回傳 `{ mode, created: false, duplicate: true, task }`。
 - 回傳：`{ mode, created: boolean, duplicate?: boolean, task: { ...精簡欄位, revision } }`
 
@@ -207,6 +215,7 @@ DeskHub/
 - 參數：`boardId: string`
 - 回傳：`{ mode, board: { id, name, parentBoardId, updatedAt, revision, nodes: [{ id, kind, title, content, colorTag, groupId, collapsed, done, linkedTaskId, childBoardId, url }], edges: [{ id, fromId, toId, fromAnchor, toAnchor, label }] } }`
 - 說明：刻意精簡，預設不塞入大量 pixel 座標；若呼叫端需要座標，可選傳 `includeGeometry?: boolean (default false)`。
+- `compact?: boolean (default false)`：只看內容用。節點為 `{ n, kind, title, content, group, done, childBoardId, url }`，`n` 是這次回傳的編號，`group` 是所屬群組的編號；連線是 `"1->2: 文字"`。編號不能用在 `apply_board_ops`；同時傳 `includeGeometry` 時不附座標。
 
 #### `apply_board_ops`
 - 參數：
@@ -275,7 +284,7 @@ DeskHub/
 
 #### `get_theme`
 - 參數：`themeId?: string`（預設為使用中的主題）
-- 回傳：`{ mode, theme: { id, name, subtitle, builtIn, colors, radius, borderWidth, font, revision }, contrastProblems }`
+- 回傳：`{ mode, theme: { id, name, subtitle, builtIn, colors, radius, borderWidth, font, revision }, contrastProblems, colorGuide }`；`colorGuide` 是每個顏色鍵名的用途，`save_theme` 的 schema 不再逐一列出。
 
 #### `save_theme`
 - 參數：`themeId?`（有傳則修改自訂主題，無傳則新增）、`basedOn?`、`name?`（新增時必填）、`subtitle?`、`colors?`、`radius?`（`root`/`card`/`column`/`control`/`day`/`pill`，0..40）、`borderWidth?`（0..4）、`font?`、`expectedRevision?`

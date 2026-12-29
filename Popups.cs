@@ -240,6 +240,7 @@ static class Reminders
         {
             if (!sent.Add($"{ev.Id}@{ev.Start.Ticks}")) continue;
             var minutes = Math.Max(1, (int)Math.Ceiling((ev.Start - now).TotalMinutes));
+            Mascot.React(MascotEvent.Reminder, $"{minutes} 分鐘後有行程");
             Toast.Post("行程提醒", ev.Title, $"{ev.Start:HH:mm}-{ev.End:HH:mm} · {minutes} 分鐘後開始", Palette.Event(ev), () => ShowDay?.Invoke(ev.Start.Date));
         }
 
@@ -251,6 +252,7 @@ static class Reminders
             bool Waiting() => Hub.Tasks.Contains(task) && !task.IsDone && task.DueAt == at && task.RemindedFor == at && task.SnoozeUntil == null;
             var left = (int)Math.Ceiling((at - now).TotalMinutes);
             var when = left > 0 ? $"還有 {left} 分鐘" : left > -60 ? $"已過 {-left} 分鐘" : $"已過 {-left / 60} 小時";
+            Mascot.React(MascotEvent.Reminder, left > 0 ? "有任務快到期" : "有任務到期了");
             Toast.Post("任務提醒", task.Title, $"{at:M月d日 HH:mm} 截止 · {when}", Palette.Res(left > 0 ? "Yellow" : "Error"), () => ShowDay?.Invoke(at.Date), Waiting,
                 ("完成", () => { if (Waiting()) { task.SetColumn(2); Hub.Commit(ChangeSource.Tasks); } }),
                 ($"延後 {TodoTask.RemindMinutes} 分鐘", () => { if (Waiting()) { task.SnoozeUntil = DateTime.Now.AddMinutes(TodoTask.RemindMinutes); Hub.Save(); } }));

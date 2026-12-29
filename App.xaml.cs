@@ -184,6 +184,14 @@ public partial class App : Application
             var t5 = new TodoTask { Title = "研究深層子白板匯出功能", InBacklog = true };
             Hub.Tasks.Clear();
             Hub.Tasks.AddRange([t1, t2, t3, t4, t5]);
+            Hub.Tasks.Add(new TodoTask { Title = "WPF 動畫效能筆記", InInbox = true, Source = "bookmarklet", SourceUrl = "https://example.com/wpf" });
+            Hub.GoogleEvents.Clear();
+            Hub.GoogleEvents.AddRange([
+                new GoogleEvent { Id = "d1", Title = "設計討論", Start = today.AddHours(10), End = today.AddHours(11.5) },
+                new GoogleEvent { Id = "d2", Title = "週會", Start = today.AddHours(20), End = today.AddHours(21) },
+                new GoogleEvent { Id = "d3", Title = "線上課程", Start = today.AddHours(20.5), End = today.AddHours(22) },
+                new GoogleEvent { Id = "d4", Title = "發佈日", Start = today.AddDays(1), End = today.AddDays(2), IsAllDay = true },
+            ]);
 
             Hub.Notes.Clear();
             Hub.Notes.AddRange([
@@ -213,6 +221,11 @@ public partial class App : Application
             await Task.Delay(500);
             SaveElementPng((FrameworkElement)desktopWin.Content, Path.Combine(outputDir, "desktop.png"));
             desktopWin.Close();
+
+            WorkspaceWindow.Open("home");
+            await Task.Delay(700);
+            if (WorkspaceWindow.CaptureRoot is { } root0)
+                SaveElementPng(root0, Path.Combine(outputDir, "workspace-home.png"));
 
             WorkspaceWindow.Open("timeline");
             await Task.Delay(500);
@@ -349,23 +362,27 @@ public partial class App : Application
         Put("boards/index.json", """[{"Id":"b1","Name":"甲"}]""");
         Put("boards/b1.json", """{"Id":"b1","Name":"甲"}""");
         Put("attachments/a.png", "pic");
+        Put("assets/mascot/manifest.json", "{}");
+        Put("assets/mascot/fx/zzz.png", "備份的圖");
         Put("google_auth.dat", "token");
         var zip = At("out.zip");
-        Backup.Pack(zip, Backup.ReadTexts(dir), Backup.AttachmentFiles(dir));
+        Backup.Pack(zip, Backup.ReadTexts(dir), Backup.MediaFiles(dir));
         using (var made = System.IO.Compression.ZipFile.OpenRead(zip))
         {
             var names = made.Entries.Select(x => x.FullName).ToList();
             using var reader = new StreamReader(made.GetEntry("settings.json")!.Open());
-            if (names.Contains("google_auth.dat") || !names.Contains("attachments/a.png") || reader.ReadToEnd().Contains("s3cret")) return false;
+            if (names.Contains("google_auth.dat") || !names.Contains("attachments/a.png") || !names.Contains("assets/mascot/manifest.json") || reader.ReadToEnd().Contains("s3cret")) return false;
         }
 
         // 備份之後的修改：還原後要消失，但留在「還原前」備份裡
         Put("todo.json", """[{"Title":"之後"}]""");
         Put("boards/b2.json", """{"Id":"b2"}""");
+        Put("assets/mascot/fx/zzz.png", "之後的圖");
         Backup.Stage(zip, dir);
         var ok = File.ReadAllText(At("todo.json")).Contains("之後");
         Backup.Apply(dir);
         ok &= File.ReadAllText(At("todo.json")).Contains("備份時") && !File.Exists(At("boards/b2.json")) && File.Exists(At("boards/b1.json"))
+            && File.ReadAllText(At("assets/mascot/fx/zzz.png")) == "備份的圖"
             && Settings.Load(At("settings.json")) is { Theme: "ocean", GoogleClientSecret: "s3cret" }
             && File.ReadAllText(At("google_auth.dat")) == "token" && !Directory.Exists(At("restore"))
             && Directory.GetFiles(At("backups"), "還原前-*.zip").Length == 1;
@@ -385,6 +402,7 @@ public partial class App : Application
             [("todo.json", "{ broken"), ("notes.json", "[]")],
             [("todo.json", "[]"), ("notes.json", "[]"), ("../evil.json", "x")],
             [("todo.json", "[]"), ("notes.json", "[]"), ("attachments/../../evil.txt", "x")],
+            [("todo.json", "[]"), ("notes.json", "[]"), ("assets/mascot/fx/../../../evil.png", "x")],
             [("todo.json", "[]"), ("notes.json", "[]"), ("google_auth.dat", "x")],
         })
         {
@@ -655,6 +673,48 @@ public partial class App : Application
         }
         return OpenAt(new Placement(23, 17, 960, 600)) == new Point(23, 17)
             && OpenAt(new Placement(-90000, 17, 960, 600)).X > -90000; // 存的位置已經不在任何螢幕上
+    }
+
+    static bool HomeTest()
+    {
+        // 時間軸：重疊的往下排，前面空出來就回到第一列
+        var ok = TimeAxis.Pack([(0, 100), (50, 100), (120, 50), (300, 40)]).SequenceEqual([0, 1, 0, 0]);
+
+        // 轉頭有緩衝：剛過界線不換，過多了才換
+        ok &= Mascot.Turn(140, 0) == 0 && Mascot.Turn(160, 0) == 1 && Mascot.Turn(120, 1) == 1 && Mascot.Turn(0, 1) == 0 && Mascot.Turn(-900, 0) == -2;
+        var noon = DateTime.Today.AddHours(12);
+        ok &= Mascot.Describe(noon, new GoogleEvent { Title = "開會", Start = noon.AddMinutes(9.5) }, 2, 3, false).Text == "10 分鐘後：開會"
+            && Mascot.Describe(noon, null, 2, 3, false).Text == "2 件逾期" && Mascot.Describe(noon, null, 0, 3, true).Text == "今天還有 3 件"
+            && Mascot.Describe(noon, null, 0, 0, true).Text == "今天都做完了";
+        ok &= Mascot.Resting(noon, TimeSpan.FromMinutes(1)) == null && Mascot.Resting(noon, TimeSpan.FromMinutes(3))!.Face == "poses/idle"
+            && Mascot.Resting(noon.AddHours(11.5), TimeSpan.FromMinutes(1))!.Face == "expressions/sleep";
+
+        var task = new TodoTask { Title = "今天的", DueDate = DateTime.Today };
+        var mail = new TodoTask { Title = "還沒確認", InInbox = true, DueDate = DateTime.Today };
+        Hub.Tasks.AddRange([task, mail]);
+        ok &= HomeView.TodayTasks().Contains(task) && !HomeView.TodayTasks().Contains(mail);
+
+        // 真的開出來：沒有素材用程式圖示；有素材時讀資料夾裡的；離開首頁縮成圓形；完成任務會換動作
+        WorkspaceWindow.Open();
+        ok &= WorkspaceWindow.MascotForTest is { Compact: false, FromFile: false };
+        WorkspaceWindow.Open("inbox");
+        ok &= WorkspaceWindow.MascotForTest is { Compact: true };
+        WorkspaceWindow.ForceClose();
+        Directory.CreateDirectory(Path.Combine(Mascot.Dir, "poses"));
+        File.WriteAllText(Path.Combine(Mascot.Dir, "manifest.json"), """{"name":"測試","poses":{"hug":"poses/hug.png"}}""");
+        SaveElementPng(new System.Windows.Controls.Border { Width = 8, Height = 8, Background = Brushes.Red }, Path.Combine(Mascot.Dir, "poses", "hug.png"));
+        WorkspaceWindow.Open();
+        task.SetColumn(2);
+        Hub.Commit(ChangeSource.Tasks, triggerSync: false);
+        ok &= WorkspaceWindow.MascotForTest is { Face: "poses/hug", FromFile: true };
+        WorkspaceWindow.ForceClose();
+        File.WriteAllText(Path.Combine(Mascot.Dir, "manifest.json"), "{ broken");
+        WorkspaceWindow.Open();
+        ok &= WorkspaceWindow.MascotForTest is { FromFile: false };
+        WorkspaceWindow.ForceClose();
+        Directory.Delete(Mascot.Dir, true);
+        Hub.Tasks.RemoveAll(t => t == task || t == mail);
+        return ok;
     }
 
     static bool ReviewTest()
@@ -1002,7 +1062,7 @@ public partial class App : Application
         try
         {
             var safeOk = DataSafetyTest() && TrashTest() && BackupTest(dir.CreateSubdirectory("backup").FullName)
-                && RepeatTest() && DueTimeTest() && IntakeTest(dir.FullName) && GoogleTest() && WorkspacePlacementTest()
+                && RepeatTest() && DueTimeTest() && IntakeTest(dir.FullName) && GoogleTest() && WorkspacePlacementTest() && HomeTest()
                 && ExchangeTest() && TaskFilesTest(dir.FullName) && ImageTextTest() && DailyTest() && ReviewTest() && GitHubTest() && OutlineTest(dir.FullName);
 
             var path = Path.Combine(dir.FullName, "todo.json");

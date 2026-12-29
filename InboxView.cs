@@ -21,6 +21,8 @@ sealed class InboxView : UserControl, IWorkspaceTabView
     bool dirty = true;
     bool suppressSelectAll;
 
+    public Action? Back { get; init; }
+
     public InboxView()
     {
         AutomationProperties.SetName(this, "收件匣");
@@ -32,7 +34,8 @@ sealed class InboxView : UserControl, IWorkspaceTabView
         countText.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         statusText.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
 
-        var headerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { title, countText, statusText } };
+        var headerLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Btn(null, "\uE72B", () => Back?.Invoke(), "WsGhost", "回首頁"), title, countText, statusText } };
+        title.Margin = new Thickness(8, 0, 0, 0);
 
         filterBox.TextChanged += (_, _) => Render();
         sourceBox.SelectionChanged += (_, _) => Render();
@@ -116,7 +119,7 @@ sealed class InboxView : UserControl, IWorkspaceTabView
         EnsureSynced();
     }
 
-    List<TodoTask> AllInbox() => Hub.Tasks.Where(t => t.InInbox && !t.IsDone).ToList();
+    internal static List<TodoTask> AllInbox() => Hub.Tasks.Where(t => t.InInbox && !t.IsDone).ToList();
 
     List<TodoTask> VisibleItems()
     {
@@ -145,7 +148,7 @@ sealed class InboxView : UserControl, IWorkspaceTabView
         sourceBox.SelectedItem = sources.Contains(prev) ? prev : "全部來源";
     }
 
-    static string SourceLabel(string source) => source.ToLowerInvariant() switch
+    internal static string SourceLabel(string source) => source.ToLowerInvariant() switch
     {
         "bookmarklet" => "書籤按鈕",
         "mcp" => "AI / MCP",
@@ -366,7 +369,7 @@ sealed class InboxView : UserControl, IWorkspaceTabView
         Render();
     }
 
-    static void ApplyMove(TodoTask task, bool backlog, bool today)
+    internal static void ApplyMove(TodoTask task, bool backlog, bool today)
     {
         task.InInbox = false;
         task.InBacklog = backlog;

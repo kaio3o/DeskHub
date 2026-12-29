@@ -250,7 +250,7 @@ static class HubTools
         if (args.ContainsKey("sourceId")) task.SourceId = sourceId;
         if (args.ContainsKey("sourceUrl")) task.SourceUrl = sourceUrl;
         if (args.ContainsKey("dueDate")) task.DueDate = due;
-        if (args["steps"] is JsonArray steps) task.Steps = [.. steps.Select(s => new Step { Name = (string)s!["name"]!, Done = (bool)s["done"]! })];
+        if (args["steps"] is JsonArray steps) task.Steps = [.. steps.Select(s => new Step { Name = (string)s!["name"]!, Done = (bool?)s["done"] == true })];
         if ((string?)args["repeat"] is { } repeat) task.SetRepeat(repeat);
         if (args.ContainsKey("dueTime")) task.DueTime = time;
         // 和看板的移動一致：進欄位就離開待辦池與收件匣，回待辦池/收件匣就回到待處理
@@ -352,10 +352,27 @@ static class HubTools
         };
     }
 
+    // 只給人看內容用：ID 換成編號，省掉大部分 token。
+    static JsonObject CompactView(IHubData data, BoardData board)
+    {
+        var view = ContentView(data, board, geometry: false);
+        var numbers = new Dictionary<string, int>();
+        foreach (var n in board.Nodes) numbers.TryAdd(n.Id, numbers.Count + 1);
+        foreach (var node in view["nodes"]!.AsArray().Cast<JsonObject>())
+        {
+            node.Insert(0, "n", numbers[(string)node["id"]!]);
+            if ((string?)node["groupId"] is { } group && numbers.TryGetValue(group, out var number)) node["group"] = number;
+            foreach (var key in new[] { "id", "groupId", "colorTag", "collapsed", "linkedTaskId" }) node.Remove(key);
+        }
+        view["edges"] = new JsonArray([.. board.Edges.Where(e => numbers.ContainsKey(e.FromId) && numbers.ContainsKey(e.ToId))
+            .Select(e => JsonValue.Create($"{numbers[e.FromId]}->{numbers[e.ToId]}{(string.IsNullOrEmpty(e.Label) ? "" : $": {e.Label}")}"))]);
+        return view;
+    }
+
     static JsonObject GetBoard(IHubData data, JsonObject args)
     {
         var (board, name, parentId) = BoardOf(data, args);
-        var view = ContentView(data, board, (bool?)args["includeGeometry"] == true);
+        var view = (bool?)args["compact"] == true ? CompactView(data, board) : ContentView(data, board, (bool?)args["includeGeometry"] == true);
         view.Insert(0, "id", board.Id);
         view.Insert(1, "name", name);
         view.Insert(2, "parentBoardId", parentId);
@@ -625,7 +642,9 @@ static class HubTools
     static JsonObject GetTheme(IHubData data, JsonObject args)
     {
         var all = AllThemes(data);
-        return ThemeResult(data, (string?)args["themeId"] is { } id ? ThemeOf(all, id) : CurrentThemeOf(data, all));
+        var result = ThemeResult(data, (string?)args["themeId"] is { } id ? ThemeOf(all, id) : CurrentThemeOf(data, all));
+        result["colorGuide"] = new JsonObject([.. ThemeKeys.Colors.Select(c => KeyValuePair.Create<string, JsonNode?>(c.Key, c.About))]);
+        return result;
     }
 
     static JsonObject SaveTheme(IHubData data, JsonObject args)

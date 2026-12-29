@@ -59,13 +59,17 @@
               <Border.RenderTransform><TranslateTransform x:Name="NavMark"/></Border.RenderTransform>
             </Border>
             <StackPanel x:Name="Nav">
-              <RadioButton Style="{StaticResource WsNav}" Tag="&#xE823;" Content="時間線" IsChecked="True" Click="NavClick"/>
+              <RadioButton Style="{StaticResource WsNav}" Tag="&#xE80F;" Content="首頁" IsChecked="True" Click="NavClick"/>
+              <RadioButton Style="{StaticResource WsNav}" Tag="&#xE823;" Content="時間線" Click="NavClick"/>
               <RadioButton Style="{StaticResource WsNav}" Tag="&#xE762;" Content="任務看板" Click="NavClick"/>
               <RadioButton Style="{StaticResource WsNav}" Tag="&#xE932;" Content="專案白板" Click="NavClick"/>
               <RadioButton Style="{StaticResource WsNav}" Tag="&#xE70B;" Content="隨手記" Click="NavClick"/>
-              <RadioButton Style="{StaticResource WsNav}" Tag="&#xE8C8;" Content="收件匣" Click="NavClick"/>
               <RadioButton Style="{StaticResource WsNav}" Tag="&#xE9D2;" Content="每週回顧" Click="NavClick"/>
             </StackPanel>
+            <Border x:Name="InboxBadge" MinWidth="17" Height="17" CornerRadius="8.5" Padding="4,0" Margin="40,5,0,0" Visibility="Collapsed" IsHitTestVisible="False"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" Background="{DynamicResource Accent}">
+              <TextBlock x:Name="InboxCount" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentText}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
           </Grid>
 
           <Grid Margin="0,12,0,8">
