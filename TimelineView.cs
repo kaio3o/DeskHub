@@ -13,7 +13,7 @@ interface IWorkspaceTabView
     void ApplyTheme() { MarkDirty(); EnsureSynced(); }
 }
 
-// 首頁時間線：一天一列的連續日程，沒有盡頭；上下緣半透明露出前後幾天，提示還能往兩邊滑。
+// 時間線頁：一天一列的連續日程，沒有盡頭；上下緣半透明露出前後幾天，提示還能往兩邊滑。
 sealed class TimelineView : UserControl, IWorkspaceTabView
 {
     sealed class DayRow(DateTime date, FrameworkElement el)
@@ -359,7 +359,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
         return row;
     }
 
-    static UIElement BuildEventCard(GoogleEvent ev)
+    internal static UIElement BuildEventCard(GoogleEvent ev)
     {
         var row = new DockPanel();
         row.Children.Add(new Border { Width = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 12, 0), Background = Palette.Event(ev) });
@@ -411,7 +411,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
         return card;
     }
 
-    static UIElement BuildTaskCard(TodoTask task)
+    internal static UIElement BuildTaskCard(TodoTask task)
     {
         var isDone = task.IsDone;
         var isDoing = !isDone && task.Column == 1;

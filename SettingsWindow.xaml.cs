@@ -39,6 +39,7 @@ public partial class SettingsWindow : Window
         UpdateResetAccentButton();
         NotifyBox.IsChecked = s.Notify;
         DailyPlanBox.IsChecked = s.DailyPlan;
+        MascotBox.IsChecked = s.ShowMascot;
         HotkeyBox.ItemsSource = QuickCapture.Hotkeys.Select(k => k.Length == 0 ? "不使用" : k).ToList();
         HotkeyBox.SelectedIndex = Array.IndexOf(QuickCapture.Hotkeys, s.CaptureHotkey);
         ConfirmDeleteBox.IsChecked = s.ConfirmDelete;
@@ -253,7 +254,10 @@ public partial class SettingsWindow : Window
         Settings.Current.DailyPlan = DailyPlanBox.IsChecked == true;
         Settings.Current.ConfirmDelete = ConfirmDeleteBox.IsChecked == true;
         Settings.Current.WorkspaceHideOnClose = WorkspaceHideOnCloseBox.IsChecked == true;
+        var mascot = Settings.Current.ShowMascot;
+        Settings.Current.ShowMascot = MascotBox.IsChecked == true;
         Settings.Current.Save();
+        if (mascot != Settings.Current.ShowMascot) Hub.Refresh();
     }
 
     void ShortcutsClick(object sender, RoutedEventArgs e)
@@ -318,8 +322,8 @@ public partial class SettingsWindow : Window
         {
             Hub.Save();
             if (Hub.Status.Length > 0) throw new IOException(Hub.Status);
-            var (texts, attachments) = (Backup.ReadTexts(DataDir.Dir), Backup.AttachmentFiles(DataDir.Dir));
-            await Task.Run(() => Backup.Pack(dlg.FileName, texts, attachments));
+            var (texts, media) = (Backup.ReadTexts(DataDir.Dir), Backup.MediaFiles(DataDir.Dir));
+            await Task.Run(() => Backup.Pack(dlg.FileName, texts, media));
             if (IsVisible) Dialogs.Show(this, "備份完成", Dialogs.Text($"已存到 {dlg.FileName}\n\n不含 Google 登入資料和用戶端密鑰。"), "知道了", cancel: false);
         }
         catch (Exception ex) when (Backup.IsExpected(ex)) { Message.Text = "匯出失敗：" + ex.Message; }

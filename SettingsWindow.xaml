@@ -185,6 +185,7 @@
           </DockPanel>
           <CheckBox x:Name="DailyPlanBox" Content="每日規劃：早上挑 3 件事，晚上 9 點整理沒做完的（要開著右下角提醒）" Click="OptionClick" Margin="0,8,0,0"/>
           <CheckBox x:Name="ConfirmDeleteBox" Content="刪除任務或隨手記前先確認" Click="OptionClick" Margin="0,8,0,0"/>
+          <CheckBox x:Name="MascotBox" Content="在工作站上方顯示小熊貓" Click="OptionClick" Margin="0,8,0,0"/>
           <CheckBox x:Name="WorkspaceHideOnCloseBox" Content="關閉工作站視窗時隱藏至背景（保留快取，預設直接關閉釋放）" Click="OptionClick" Margin="0,8,0,0"/>
           <DockPanel Margin="0,12,0,0" LastChildFill="False">
             <TextBlock Text="資料存於本機 JSON 檔案" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12"/>

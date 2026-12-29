@@ -6,7 +6,7 @@ using System.Windows;
 
 namespace DeskHub;
 
-// 備份檔是 zip，裡面的路徑和資料夾相同。每日備份只含文字資料；附件不會被改寫，清理時也只移到資源回收筒，手動匯出才一起打包。
+// 備份檔是 zip，裡面的路徑和資料夾相同。每日備份只含文字資料；附件和小熊貓素材要手動匯出才一起打包。附件不會被改寫，清理時也只移到資源回收筒，手動匯出才一起打包。
 // 還原分兩步：先驗證並解壓到 restore\，重新啟動、還沒載入任何資料時才換上去。
 static class Backup
 {
@@ -16,6 +16,8 @@ static class Backup
     static readonly string[] Files = ["todo.json", "notes.json", "trash.json", "settings.json"];
     static readonly string[] JsonFolders = ["boards", "themes"];
     const string Attachments = "attachments";
+    const string Mascot = "assets/mascot";
+    static readonly string[] MascotFolders = [.. new[] { "angles", "expressions", "poses", "fx" }.Select(f => $"{Mascot}/{f}")];
 
     public static string Dir => Path.Combine(DataDir.Dir, "backups");
 
@@ -66,11 +68,15 @@ static class Backup
         return texts;
     }
 
-    public static string[] AttachmentFiles(string dir) =>
-        Directory.Exists(Path.Combine(dir, Attachments)) ? Directory.GetFiles(Path.Combine(dir, Attachments)) : [];
+    // 附件和小熊貓素材：備份裡的名稱、檔案位置
+    public static List<(string Name, string Path)> MediaFiles(string dir) =>
+        [.. MascotFolders.Append(Mascot).Append(Attachments)
+            .Where(f => Directory.Exists(Path.Combine(dir, f)))
+            .SelectMany(f => Directory.GetFiles(Path.Combine(dir, f)).Select(p => ($"{f}/{Path.GetFileName(p)}", p)))
+            .Where(f => IsKnown(f.Item1))];
 
     // 完整寫好才換上正式檔名，中途失敗不會留下壞掉的備份。
-    public static void Pack(string target, List<(string Name, string Text)> texts, string[] attachments)
+    public static void Pack(string target, List<(string Name, string Text)> texts, List<(string Name, string Path)> media)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var temp = target + ".tmp";
@@ -84,7 +90,7 @@ static class Backup
                     using var writer = new StreamWriter(zip.CreateEntry(name).Open());
                     writer.Write(text);
                 }
-                foreach (var file in attachments) zip.CreateEntryFromFile(file, $"{Attachments}/{Path.GetFileName(file)}");
+                foreach (var (name, path) in media) zip.CreateEntryFromFile(path, name);
             }
             File.Move(temp, target, overwrite: true);
         }
@@ -100,9 +106,9 @@ static class Backup
     // 只收備份會寫出的路徑；zip 裡的 ..\ 或絕對路徑不能寫到資料夾外面。
     static bool IsKnown(string name) =>
         Files.Contains(name)
-        || name.Split('/') is [var folder, var file] && file.Length > 0 && file.Trim('.', ' ').Length > 0
+        || name.LastIndexOf('/') is > 0 and var cut && (name[..cut], name[(cut + 1)..]) is var (folder, file) && file.Length > 0 && file.Trim('.', ' ').Length > 0
             && file.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
-            && (folder == Attachments || JsonFolders.Contains(folder) && IsJson(file));
+            && (folder == Attachments || (JsonFolders.Contains(folder) || folder == Mascot) && IsJson(file) || MascotFolders.Contains(folder) && file.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
 
     // 有任何問題就拋例外，現有資料完全不動。只有壞掉的主題檔是略過並回傳檔名：平常就容許它存在，不該擋住整份還原，也不能蓋掉現有的。
     public static List<string> Stage(string zipPath, string dir)
@@ -193,12 +199,12 @@ static class Backup
         foreach (var name in Files.Where(f => f != "settings.json" && File.Exists(Path.Combine(from, f))))
             AtomicFile.Write(Path.Combine(dir, name), File.ReadAllText(Path.Combine(from, name)));
 
-        // 備份之後才新增的白板要拿掉，不然索引裡沒有它、檔案卻還在。附件和主題只加不刪。
+        // 備份之後才新增的白板要拿掉，不然索引裡沒有它、檔案卻還在。附件、素材和主題只加不刪。
         var boards = Path.Combine(from, "boards");
         if (Directory.Exists(boards) && Directory.Exists(Path.Combine(dir, "boards")))
             foreach (var file in Directory.GetFiles(Path.Combine(dir, "boards")).Where(IsJson))
                 if (!File.Exists(Path.Combine(boards, Path.GetFileName(file)))) File.Delete(file);
-        foreach (var folder in JsonFolders.Append(Attachments).Where(f => Directory.Exists(Path.Combine(from, f))))
+        foreach (var folder in JsonFolders.Append(Attachments).Append(Mascot).Concat(MascotFolders).Where(f => Directory.Exists(Path.Combine(from, f))))
         {
             Directory.CreateDirectory(Path.Combine(dir, folder));
             foreach (var file in Directory.GetFiles(Path.Combine(from, folder)))

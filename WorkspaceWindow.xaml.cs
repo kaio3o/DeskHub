@@ -8,13 +8,15 @@ namespace DeskHub;
 // 獨立工作站視窗：左側可拉開的側邊欄切換延後載入的分頁
 public partial class WorkspaceWindow : Window
 {
-    enum WorkspaceTab { Timeline, Kanban, Board, Sticky, Inbox, Review, Calendar } // 前六個順序同側邊欄；整月日曆從小月曆的標題進入
+    enum WorkspaceTab { Home, Timeline, Kanban, Board, Sticky, Review, Inbox, Calendar } // 前六個順序同側邊欄；收件匣從首頁、整月日曆從小月曆的標題進入
 
     static WorkspaceWindow? instance;
     static bool forceClosing;
 
     const double SideClosed = 72, SideOpen = 288;
 
+    HomeView? homeView;
+    readonly Mascot mascot;
     TimelineView? timelineView;
     KanbanView? kanbanView;
     readonly MiniCalendar calendar = new();
@@ -26,7 +28,7 @@ public partial class WorkspaceWindow : Window
     StickyBoardView? stickyView;
     InboxView? inboxView;
     WeeklyReviewView? reviewView;
-    WorkspaceTab activeTab = WorkspaceTab.Timeline;
+    WorkspaceTab activeTab = WorkspaceTab.Home;
     readonly System.Windows.Threading.DispatcherTimer savePlacementTimer = new() { Interval = TimeSpan.FromMilliseconds(450) };
 
     public static bool IsOpen => instance != null;
@@ -43,7 +45,8 @@ public partial class WorkspaceWindow : Window
         if (!instance.IsVisible)
             instance.Show();
 
-        if (tab == "board") instance.SwitchTo(WorkspaceTab.Board);
+        if (tab == "home") instance.SwitchTo(WorkspaceTab.Home);
+        else if (tab == "board") instance.SwitchTo(WorkspaceTab.Board);
         else if (tab == "kanban") instance.SwitchTo(WorkspaceTab.Kanban);
         else if (tab == "calendar") instance.SwitchTo(WorkspaceTab.Calendar);
         else if (tab == "sticky") instance.SwitchTo(WorkspaceTab.Sticky);
@@ -120,6 +123,7 @@ public partial class WorkspaceWindow : Window
         instance.SyncCalendar();
         foreach (IWorkspaceTabView? view in new IWorkspaceTabView?[]
         {
+            instance.homeView,
             instance.timelineView,
             instance.kanbanView,
             instance.calendarView,
@@ -148,6 +152,12 @@ public partial class WorkspaceWindow : Window
         LoadWindowIcon();
         RestorePlacement();
         InitSidebar();
+        mascot = new Mascot(Logo.Source) { GoHome = () => SwitchTo(WorkspaceTab.Home) };
+        Grid.SetRowSpan(mascot, 2);
+        Panel.SetZIndex(mascot, 5);
+        PageArea.Children.Add(mascot);
+        ShowMascot();
+        RefreshBadge();
 
         savePlacementTimer.Tick += (_, _) =>
         {
@@ -174,15 +184,31 @@ public partial class WorkspaceWindow : Window
             }
             if (e.Key != System.Windows.Input.Key.K) return;
             e.Handled = true;
-            boardView?.FlushSave(); // 搜尋讀的是檔案
-            SearchPalette.Open(this);
+            Search();
         };
         Hub.ChangedWithSource += OnHubChanged;
         Closing += OnWindowClosing;
         Closed += OnWindowClosed;
 
-        SwitchTo(WorkspaceTab.Timeline);
+        SwitchTo(WorkspaceTab.Home);
     }
+
+    void Search()
+    {
+        boardView?.FlushSave(); // 搜尋讀的是檔案
+        SearchPalette.Open(this);
+    }
+
+    void ShowMascot() => mascot.Visibility = Settings.Current.ShowMascot ? Visibility.Visible : Visibility.Collapsed;
+
+    void RefreshBadge()
+    {
+        var count = InboxView.AllInbox().Count;
+        InboxBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        InboxCount.Text = count > 99 ? "99+" : count.ToString();
+    }
+
+    internal static (bool Compact, string Face, bool FromFile)? MascotForTest => instance?.mascot.StateForTest;
 
     void InitSidebar()
     {
@@ -318,6 +344,14 @@ public partial class WorkspaceWindow : Window
 
     void OnHubChanged(ChangeSource source)
     {
+        ShowMascot();
+        RefreshBadge();
+        mascot.TasksChanged();
+        if (homeView != null)
+        {
+            homeView.MarkDirty();
+            if (IsVisible && activeTab == WorkspaceTab.Home) homeView.EnsureSynced();
+        }
         if (source is not (ChangeSource.Notes or ChangeSource.Boards))
         {
             calendarStale = true;
@@ -375,13 +409,17 @@ public partial class WorkspaceWindow : Window
         var from = activeTab;
         activeTab = tab;
         var buttons = Nav.Children.OfType<RadioButton>().ToList();
-        var inNav = (int)tab < buttons.Count;
-        if (inNav) buttons[(int)tab].IsChecked = true;
+        var at = tab == WorkspaceTab.Inbox ? 0 : (int)tab; // 收件匣算在首頁底下
+        var inNav = at < buttons.Count;
+        if (inNav) buttons[at].IsChecked = true;
         else foreach (var b in buttons) b.IsChecked = false;
         Motion.To(NavMarkBox, OpacityProperty, inNav ? 1 : 0, 140);
 
+        mascot.SetCompact(tab != WorkspaceTab.Home, IsLoaded);
+
         UserControl view = tab switch
         {
+            WorkspaceTab.Home => EnsureHomeView(),
             WorkspaceTab.Calendar => EnsureCalendarView(),
             WorkspaceTab.Kanban => EnsureKanbanView(),
             WorkspaceTab.Board => EnsureBoardView(),
@@ -397,9 +435,17 @@ public partial class WorkspaceWindow : Window
         ((IWorkspaceTabView)view).EnsureSynced();
 
         // 標記滑到新位置，頁面朝同一個方向進場
-        if (inNav) Motion.To(NavMark, TranslateTransform.YProperty, (int)tab * 48, 240);
+        if (inNav) Motion.To(NavMark, TranslateTransform.YProperty, at * 48, 240);
         if (IsLoaded) Motion.Slide(view, 0, tab > from ? 28 : -28);
     }
+
+    HomeView EnsureHomeView() => homeView ??= new HomeView
+    {
+        OpenInbox = () => SwitchTo(WorkspaceTab.Inbox),
+        OpenTimeline = () => SwitchTo(WorkspaceTab.Timeline),
+        Search = Search,
+        DayPicked = ShowDay,
+    };
 
     TimelineView EnsureTimelineView() => timelineView ??= new TimelineView
     {
@@ -419,7 +465,7 @@ public partial class WorkspaceWindow : Window
 
     CanvasBoardView EnsureBoardView() => boardView ??= new CanvasBoardView();
     StickyBoardView EnsureStickyView() => stickyView ??= new StickyBoardView();
-    InboxView EnsureInboxView() => inboxView ??= new InboxView();
+    InboxView EnsureInboxView() => inboxView ??= new InboxView { Back = () => SwitchTo(WorkspaceTab.Home) };
     WeeklyReviewView EnsureReviewView() => reviewView ??= new WeeklyReviewView();
 
     void NavClick(object sender, RoutedEventArgs e) => SwitchTo((WorkspaceTab)Nav.Children.IndexOf((UIElement)sender));
@@ -451,6 +497,8 @@ public partial class WorkspaceWindow : Window
     {
         savePlacementTimer.Stop();
         Hub.ChangedWithSource -= OnHubChanged;
+        mascot.Close();
+        homeView = null;
         timelineView = null;
         kanbanView = null;
         calendarView = null;
