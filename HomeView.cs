@@ -7,18 +7,17 @@ using System.Windows.Threading;
 
 namespace DeskHub;
 
-// 首頁：現在該做什麼。每區只列幾筆，完整內容回到各自的頁面。上方留白給 Mascot，內容從它後面捲過去。
+// 首頁：現在該做什麼。每區只列幾筆，完整內容回到各自的頁面。
 sealed class HomeView : UserControl, IWorkspaceTabView
 {
     const int MaxToday = 5, MaxEvents = 3, MaxInbox = 3, MaxBoards = 2, MaxNotes = 2;
-    const double HeadRoom = 142;
 
     readonly QuickInput input = new();
     readonly TextBlock hint = new() { FontSize = 12, Margin = new Thickness(6, 6, 0, 0) };
     readonly TimeAxis axis = new();
     readonly StackPanel today = new(), inbox = new(), recent = new();
-    readonly StackPanel page = new() { MaxWidth = 1080 };
-    readonly Border edge = new() { Height = HeadRoom, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Margin = new Thickness(0, 0, 14, 0) };
+    readonly Border inboxPanel, recentPanel;
+    readonly StackPanel page = new() { MaxWidth = 1080, Margin = new Thickness(32, 12, 32, 40) };
     readonly DispatcherTimer minute = new() { Interval = TimeSpan.FromMinutes(1) };
     bool dirty = true;
 
@@ -51,19 +50,19 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         Add("截圖轉文字", "\uE8C6", ImageText.CaptureToNote, "把剪貼簿裡的截圖存成文字隨手記");
 
         axis.DayPicked = day => DayPicked?.Invoke(day);
-        var right = new StackPanel { Children = { inbox, recent } };
+        (inboxPanel, recentPanel) = (Panel(inbox), Panel(recent));
+        var right = new StackPanel { Children = { inboxPanel, recentPanel } };
         Grid.SetColumn(right, 2);
         var columns = new Grid
         {
-            Margin = new Thickness(0, 26, 0, 0),
-            ColumnDefinitions = { new() { Width = new GridLength(3, GridUnitType.Star) }, new() { Width = new GridLength(24) }, new() { Width = new GridLength(2, GridUnitType.Star) } },
-            Children = { today, right },
+            ColumnDefinitions = { new() { Width = new GridLength(3, GridUnitType.Star) }, new() { Width = new GridLength(16) }, new() { Width = new GridLength(2, GridUnitType.Star) } },
+            Children = { Panel(today), right },
         };
-        foreach (var part in new UIElement[] { input, hint, buttons, axis, columns }) page.Children.Add(part);
+        foreach (var part in new UIElement[] { input, hint, buttons, Panel(axis), columns }) page.Children.Add(part);
 
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = page };
         Motion.SetSmoothWheel(scroll, true);
-        Content = new Grid { Children = { scroll, edge } };
+        Content = scroll;
 
         minute.Tick += (_, _) => { MarkDirty(); EnsureSynced(); }; // 現在線、逾期和已經結束的行程會隨時間變
         IsVisibleChanged += (_, _) =>
@@ -79,11 +78,6 @@ sealed class HomeView : UserControl, IWorkspaceTabView
     {
         if (!dirty) return;
         dirty = false;
-        var solid = Ui.Res("WsBase") is SolidColorBrush b ? b.Color : Color.FromRgb(0x14, 0x12, 0x19);
-        Color At(byte alpha) => Color.FromArgb(alpha, solid.R, solid.G, solid.B);
-        edge.Background = new LinearGradientBrush([new(At(0xF4), 0), new(At(0xE8), 0.75), new(At(0), 1)], 90);
-        edge.Visibility = Settings.Current.ShowMascot ? Visibility.Visible : Visibility.Collapsed;
-        page.Margin = new Thickness(32, Settings.Current.ShowMascot ? HeadRoom : 12, 32, 40);
         _ = GoogleCalendarService.EnsureRangeAsync(DateTime.Today, DateTime.Today.AddDays(14));
         axis.Render();
         RenderToday();
@@ -115,6 +109,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
     {
         inbox.Children.Clear();
         var all = InboxView.AllInbox();
+        inboxPanel.Visibility = all.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (all.Count == 0) return;
         inbox.Children.Add(Heading($"收件匣 {all.Count}", Ui.Btn("看全部", null, () => OpenInbox?.Invoke(), "WsGhost")));
         foreach (var task in all.OrderByDescending(t => t.CreatedAt).Take(MaxInbox))
@@ -128,7 +123,6 @@ sealed class HomeView : UserControl, IWorkspaceTabView
             DockPanel.SetDock(actions, Dock.Right);
             inbox.Children.Add(Card(new DockPanel { Children = { actions, Two(task.Title, InboxView.SourceLabel(task.Source)) } }));
         }
-        inbox.Children.Add(new Border { Height = 18 });
     }
 
     void RenderRecent()
@@ -136,6 +130,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         recent.Children.Clear();
         var boards = BoardStore.LoadIndex().Where(b => !b.Shelved).OrderByDescending(b => b.UpdatedAt).Take(MaxBoards).ToList();
         var notes = Hub.LiveNotes.Where(n => n.Pinned).OrderByDescending(n => n.CreatedAt).Take(MaxNotes).ToList();
+        recentPanel.Visibility = boards.Count + notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (boards.Count + notes.Count == 0) return;
         recent.Children.Add(Heading("最近使用"));
         foreach (var board in boards) recent.Children.Add(Card(Two(board.Name, $"白板 · {board.UpdatedAt:M/d HH:mm} 改過"), () => WorkspaceWindow.ShowBoardNode(board.Id, null)));
@@ -169,6 +164,15 @@ sealed class HomeView : UserControl, IWorkspaceTabView
             new TextBlock { Text = detail, FontSize = 11.5, Foreground = Ui.Res("Subtle"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) },
         },
     };
+
+    // 每一區自己一個框，區塊之間才分得開。
+    static Border Panel(UIElement child)
+    {
+        var panel = new Border { CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(1), Padding = new Thickness(16, 10, 16, 10), Margin = new Thickness(0, 0, 0, 16), VerticalAlignment = VerticalAlignment.Top, Child = child };
+        panel.SetResourceReference(Border.BackgroundProperty, "WsBase"); // 有些主題的 WsRail 和卡片同色，會看不出卡片
+        panel.SetResourceReference(Border.BorderBrushProperty, "OutlineVariant");
+        return panel;
+    }
 
     static Border Card(UIElement child, Action? go = null)
     {

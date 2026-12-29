@@ -39,7 +39,6 @@ public partial class SettingsWindow : Window
         UpdateResetAccentButton();
         NotifyBox.IsChecked = s.Notify;
         DailyPlanBox.IsChecked = s.DailyPlan;
-        MascotBox.IsChecked = s.ShowMascot;
         HotkeyBox.ItemsSource = QuickCapture.Hotkeys.Select(k => k.Length == 0 ? "不使用" : k).ToList();
         HotkeyBox.SelectedIndex = Array.IndexOf(QuickCapture.Hotkeys, s.CaptureHotkey);
         ConfirmDeleteBox.IsChecked = s.ConfirmDelete;
@@ -254,10 +253,7 @@ public partial class SettingsWindow : Window
         Settings.Current.DailyPlan = DailyPlanBox.IsChecked == true;
         Settings.Current.ConfirmDelete = ConfirmDeleteBox.IsChecked == true;
         Settings.Current.WorkspaceHideOnClose = WorkspaceHideOnCloseBox.IsChecked == true;
-        var mascot = Settings.Current.ShowMascot;
-        Settings.Current.ShowMascot = MascotBox.IsChecked == true;
         Settings.Current.Save();
-        if (mascot != Settings.Current.ShowMascot) Hub.Refresh();
     }
 
     void ShortcutsClick(object sender, RoutedEventArgs e)

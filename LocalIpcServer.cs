@@ -63,7 +63,6 @@ static class LocalIpcServer
     static async Task<byte[]> HandleAsync(string line)
     {
         JsonNode? id = null;
-        var writing = false;
         try
         {
             if (Wire.Parse(line) is not JsonObject request) throw HubTools.Invalid("Request must be a JSON object.");
@@ -73,15 +72,12 @@ static class LocalIpcServer
             if (request["cmd"] is not JsonValue cmd || !cmd.TryGetValue<string>(out var name)) throw HubTools.Invalid("cmd is required.");
             var args = request["args"] switch { null => [], JsonObject o => o, _ => throw HubTools.Invalid("args must be an object.") };
             ToolSchemas.Validate(name, args);
-            writing = !ToolSchemas.IsReadOnly(name);
             var data = await OnUiAsync(name, args);
             LastCallAt = DateTime.Now;
-            Mascot.React(writing ? MascotEvent.AiWrite : MascotEvent.AiRead, writing ? "AI 改好了" : "AI 正在看資料");
             return Wire.Line(new JsonObject { ["protocolVersion"] = Wire.Version, ["requestId"] = id?.DeepClone(), ["ok"] = true, ["data"] = data });
         }
         catch (Exception e)
         {
-            if (writing) Mascot.React(MascotEvent.AiFailed, "AI 沒有改成功");
             return Wire.Line(Failure(id, e));
         }
     }

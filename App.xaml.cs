@@ -680,39 +680,21 @@ public partial class App : Application
         // 時間軸：重疊的往下排，前面空出來就回到第一列
         var ok = TimeAxis.Pack([(0, 100), (50, 100), (120, 50), (300, 40)]).SequenceEqual([0, 1, 0, 0]);
 
-        // 轉頭有緩衝：剛過界線不換，過多了才換
-        ok &= Mascot.Turn(140, 0) == 0 && Mascot.Turn(160, 0) == 1 && Mascot.Turn(120, 1) == 1 && Mascot.Turn(0, 1) == 0 && Mascot.Turn(-900, 0) == -2;
-        var noon = DateTime.Today.AddHours(12);
-        ok &= Mascot.Describe(noon, new GoogleEvent { Title = "開會", Start = noon.AddMinutes(9.5) }, 2, 3, false).Text == "10 分鐘後：開會"
-            && Mascot.Describe(noon, null, 2, 3, false).Text == "2 件逾期" && Mascot.Describe(noon, null, 0, 3, true).Text == "今天還有 3 件"
-            && Mascot.Describe(noon, null, 0, 0, true).Text == "今天都做完了";
-        ok &= Mascot.Resting(noon, TimeSpan.FromMinutes(1)) == null && Mascot.Resting(noon, TimeSpan.FromMinutes(3))!.Face == "poses/idle"
-            && Mascot.Resting(noon.AddHours(11.5), TimeSpan.FromMinutes(1))!.Face == "expressions/sleep";
-
         var task = new TodoTask { Title = "今天的", DueDate = DateTime.Today };
         var mail = new TodoTask { Title = "還沒確認", InInbox = true, DueDate = DateTime.Today };
         Hub.Tasks.AddRange([task, mail]);
         ok &= HomeView.TodayTasks().Contains(task) && !HomeView.TodayTasks().Contains(mail);
 
-        // 真的開出來：沒有素材用程式圖示；有素材時讀資料夾裡的；離開首頁縮成圓形；完成任務會換動作
-        WorkspaceWindow.Open();
-        ok &= WorkspaceWindow.MascotForTest is { Compact: false, FromFile: false };
-        WorkspaceWindow.Open("inbox");
-        ok &= WorkspaceWindow.MascotForTest is { Compact: true };
-        WorkspaceWindow.ForceClose();
-        Directory.CreateDirectory(Path.Combine(Mascot.Dir, "poses"));
-        File.WriteAllText(Path.Combine(Mascot.Dir, "manifest.json"), """{"name":"測試","poses":{"hug":"poses/hug.png"}}""");
-        SaveElementPng(new System.Windows.Controls.Border { Width = 8, Height = 8, Background = Brushes.Red }, Path.Combine(Mascot.Dir, "poses", "hug.png"));
-        WorkspaceWindow.Open();
-        task.SetColumn(2);
-        Hub.Commit(ChangeSource.Tasks, triggerSync: false);
-        ok &= WorkspaceWindow.MascotForTest is { Face: "poses/hug", FromFile: true };
-        WorkspaceWindow.ForceClose();
-        File.WriteAllText(Path.Combine(Mascot.Dir, "manifest.json"), "{ broken");
-        WorkspaceWindow.Open();
-        ok &= WorkspaceWindow.MascotForTest is { FromFile: false };
-        WorkspaceWindow.ForceClose();
-        Directory.Delete(Mascot.Dir, true);
+        // 真的開出來，每種範圍都畫一次
+        var days = Settings.Current.HomeDays;
+        foreach (var range in new[] { 1, 3, 7, 14 })
+        {
+            Settings.Current.HomeDays = range;
+            WorkspaceWindow.Open();
+            ok &= WorkspaceWindow.CaptureRoot != null;
+            WorkspaceWindow.ForceClose();
+        }
+        Settings.Current.HomeDays = days;
         Hub.Tasks.RemoveAll(t => t == task || t == mail);
         return ok;
     }
