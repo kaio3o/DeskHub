@@ -13,19 +13,19 @@ sealed class HomeView : UserControl, IWorkspaceTabView
 {
     const int ShownToday = 3, MaxInbox = 3, MaxBoards = 2, MaxNotes = 2;
 
-    const double Fade = 30, RingSize = 104, RingStroke = 9;
+    const double Fade = 30, RingSize = 104, RingStroke = 6;
 
-    readonly TextBlock clock = new() { FontSize = 34, FontWeight = FontWeights.SemiBold }, date = new() { FontSize = 14, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 0, 7) };
+    readonly TextBlock clock = new() { FontSize = 46, FontWeight = FontWeights.Light }, date = new() { FontSize = 15, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(14, 0, 0, 10) };
     readonly TextBlock syncText = new() { VerticalAlignment = VerticalAlignment.Center };
     readonly Ellipse syncDot = new() { Width = 8, Height = 8, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
     readonly Button sync;
     readonly QuickInput input = new();
-    readonly TextBlock hint = new() { FontSize = 12, Margin = new Thickness(6, 6, 0, 0) };
+    readonly TextBlock hint = new() { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Right, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 6, 0) };
     readonly TimeAxis axis = new();
     readonly StackPanel today = new();
     readonly ScrollViewer todayScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, PanningMode = PanningMode.VerticalOnly, Focusable = false };
     readonly Ellipse ringDone = new() { StrokeThickness = RingStroke, StrokeDashCap = PenLineCap.Round, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new RotateTransform(-90) };
-    readonly TextBlock ringText = new() { FontSize = 21, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center }, ringLeft = new() { FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center };
+    readonly TextBlock ringText = new() { FontSize = 24, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center }, ringLeft = new() { FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center };
     readonly Grid ring;
     readonly StackPanel inbox = new(), recent = new();
     readonly Border inboxPanel, recentPanel;
@@ -55,23 +55,27 @@ sealed class HomeView : UserControl, IWorkspaceTabView
             hint.SetResourceReference(TextBlock.ForegroundProperty, error ? "Error" : "Accent");
         }), "WsGhost");
         sync.Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { syncDot, syncText } };
-        sync.VerticalAlignment = VerticalAlignment.Bottom;
+        (sync.VerticalAlignment, sync.Margin) = (VerticalAlignment.Bottom, new Thickness(0, 0, -4, 4));
         clock.SetResourceReference(TextBlock.ForegroundProperty, "Text");
         date.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         DockPanel.SetDock(sync, Dock.Right);
-        var top = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 0, 0, 10), Children = { sync, clock, date } };
+        var top = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 0, 0, 8), Children = { sync, clock, date } };
 
-        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 18) };
+        var buttons = new WrapPanel();
         void Add(string text, string glyph, Action go, string tip)
         {
             var button = Ui.Btn(text, glyph, go, "WsGhost", tip);
-            button.Margin = new Thickness(4, 0, 4, 0);
+            button.Margin = new Thickness(0, 0, 6, 0);
             buttons.Children.Add(button);
         }
         Add("新隨手記", "\uE70B", () => { input.InputBox.Text = "#記 "; input.FocusBox(); }, "在輸入列寫一則隨手記");
         Add("搜尋", "\uE721", () => Search?.Invoke(), "搜尋任務、隨手記和白板（Ctrl+K）");
         Add("規劃今天", "\uE73E", DailyPlan.Open, "從待辦池挑今天要做的事");
         Add("截圖轉文字", "\uE8C6", ImageText.CaptureToNote, "把剪貼簿裡的截圖存成文字隨手記");
+
+        // 訊息和按鈕同一列，平常不會留一條空白
+        DockPanel.SetDock(buttons, Dock.Left);
+        var under = new DockPanel { Margin = new Thickness(4, 8, 0, 20), Children = { buttons, hint } };
 
         var track = new Ellipse { StrokeThickness = RingStroke };
         track.SetResourceReference(Shape.StrokeProperty, "OutlineVariant");
@@ -80,7 +84,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         ringLeft.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         ring = new Grid
         {
-            Width = RingSize, Height = RingSize, Margin = new Thickness(4, 0, 20, 8), VerticalAlignment = VerticalAlignment.Center,
+            Width = RingSize, Height = RingSize, Margin = new Thickness(4, 4, 24, 8), VerticalAlignment = VerticalAlignment.Center,
             Children = { track, ringDone, new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { ringText, ringLeft } } },
         };
         Motion.SetSmoothWheel(todayScroll, true);
@@ -98,7 +102,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
             ColumnDefinitions = { new() { Width = new GridLength(3, GridUnitType.Star) }, new() { Width = new GridLength(16) }, new() { Width = new GridLength(2, GridUnitType.Star) } },
             Children = { Panel(todayPanel), right },
         };
-        foreach (var part in new UIElement[] { top, input, hint, buttons, Panel(axis), columns }) page.Children.Add(part);
+        foreach (var part in new UIElement[] { top, input, under, Panel(axis), columns }) page.Children.Add(part);
 
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = page };
         Motion.SetSmoothWheel(scroll, true);
@@ -154,10 +158,11 @@ sealed class HomeView : UserControl, IWorkspaceTabView
     {
         today.Children.Clear();
         var (tasks, done) = (TodayTasks(), DoneToday());
-        foreach (var ev in Hub.EventsOn(DateTime.Today).Where(e => e.IsAllDay || e.End > DateTime.Now)) today.Children.Add(TimelineView.BuildEventCard(ev));
-        foreach (var task in tasks) today.Children.Add(TimelineView.BuildTaskCard(task));
+        foreach (var ev in Hub.EventsOn(DateTime.Today).Where(e => e.IsAllDay || e.End > DateTime.Now)) today.Children.Add(Row(TimelineView.BuildEventCard(ev, flat: true)));
+        foreach (var task in tasks) today.Children.Add(Row(TimelineView.BuildTaskCard(task)));
         if (today.Children.Count == 0) today.Children.Add(Quiet(done > 0 ? "今天的待辦都完成了。" : "今天沒有要處理的事。"));
 
+        NoLastLine(today);
         var total = done + tasks.Count;
         ring.Visibility = total > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (total == 0) return;
@@ -214,8 +219,9 @@ sealed class HomeView : UserControl, IWorkspaceTabView
             }, "WsGhost", tip);
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Children = { Move("今日", false, "設為今天截止並收入看板"), Move("待辦池", true, "收入待辦池") } };
             DockPanel.SetDock(actions, Dock.Right);
-            inbox.Children.Add(Card(new DockPanel { Children = { actions, Two(task.Title, InboxView.SourceLabel(task.Source)) } }));
+            inbox.Children.Add(Row(new Border { Child = new DockPanel { Children = { actions, Two(task.Title, InboxView.SourceLabel(task.Source)) } } }));
         }
+        NoLastLine(inbox);
     }
 
     void RenderRecent()
@@ -226,12 +232,13 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         recentPanel.Visibility = boards.Count + notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (boards.Count + notes.Count == 0) return;
         recent.Children.Add(Heading("最近使用"));
-        foreach (var board in boards) recent.Children.Add(Card(Two(board.Name, $"白板 · {board.UpdatedAt:M/d HH:mm} 改過"), () => WorkspaceWindow.ShowBoardNode(board.Id, null)));
+        foreach (var board in boards) recent.Children.Add(Row(new Border { Child = Two(board.Name, $"白板，{board.UpdatedAt:M/d HH:mm} 改過") }, () => WorkspaceWindow.ShowBoardNode(board.Id, null)));
         foreach (var note in notes)
         {
             var lines = $"{note.Title}\n{note.Content}".Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            recent.Children.Add(Card(Two(lines.FirstOrDefault() ?? "空白隨手記", lines.Length > 1 ? lines[1] : "釘選的隨手記"), () => WorkspaceWindow.ShowNote(note)));
+            recent.Children.Add(Row(new Border { Child = Two(lines.FirstOrDefault() ?? "空白隨手記", lines.Length > 1 ? lines[1] : "釘選的隨手記") }, () => WorkspaceWindow.ShowNote(note)));
         }
+        NoLastLine(recent);
     }
 
     internal static DockPanel Heading(string text, UIElement? right = null)
@@ -242,6 +249,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         row.Children.Add(title);
         if (right == null) return row;
         DockPanel.SetDock(right, Dock.Right);
+        if (right is Button link) link.Margin = new Thickness(0, 0, -10, 0); // 文字對齊下面內容的右緣
         row.Children.Add(right);
         return row;
     }
@@ -261,18 +269,26 @@ sealed class HomeView : UserControl, IWorkspaceTabView
     // 每一區自己一個框，區塊之間才分得開。
     static Border Panel(UIElement child)
     {
-        var panel = new Border { CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(1), Padding = new Thickness(16, 10, 16, 10), Margin = new Thickness(0, 0, 0, 16), VerticalAlignment = VerticalAlignment.Top, Child = child };
+        var panel = new Border { CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(1), Padding = new Thickness(20, 12, 20, 12), Margin = new Thickness(0, 0, 0, 16), VerticalAlignment = VerticalAlignment.Top, Child = child };
         panel.SetResourceReference(Border.BackgroundProperty, "WsBase"); // 有些主題的 WsRail 和卡片同色，會看不出卡片
         panel.SetResourceReference(Border.BorderBrushProperty, "OutlineVariant");
         return panel;
     }
 
-    static Border Card(UIElement child, Action? go = null)
+    // 區塊已經有框，裡面的項目只用細線分開，不再一張張加框。
+    static Border Row(Border row, Action? go = null)
     {
-        var card = new Border { CornerRadius = new CornerRadius(12), Background = Ui.Res("CardBrush"), BorderBrush = Ui.Res("CardBorder"), BorderThickness = new Thickness(1), Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 0, 8), Child = child };
-        if (go == null) return card;
-        card.Cursor = Cursors.Hand;
-        card.MouseLeftButtonUp += (_, _) => go();
-        return card;
+        (row.CornerRadius, row.Margin, row.Padding, row.MinHeight) = (default, default, new Thickness(0, 9, 0, 9), 50);
+        (row.Background, row.BorderThickness) = (Brushes.Transparent, new Thickness(0, 0, 0, 1));
+        row.SetResourceReference(Border.BorderBrushProperty, "Divider");
+        if (go == null) return row;
+        row.Cursor = Cursors.Hand;
+        row.MouseLeftButtonUp += (_, _) => go();
+        return row;
+    }
+
+    static void NoLastLine(Panel list)
+    {
+        if (list.Children is [.., Border last]) last.BorderThickness = default;
     }
 }
