@@ -12,7 +12,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="DeskHub.Core\DeskHub.Core.csproj"/>
+    <PackageReference Include="AvalonEdit" Version="6.3.1.120"/>
     <EmbeddedResource Include="app.ico"/>
+    <EmbeddedResource Include="Outline.xshd" LogicalName="Outline.xshd"/>
     <Using Remove="System.Windows.Forms"/>
     <Using Remove="System.Drawing"/>
   </ItemGroup>

@@ -16,8 +16,8 @@ static partial class BoardOutline
     const double Gap = 40, LayerGap = 90;
     const string Help = "<!-- 縮排是上下層，[ ] 待辦，[x] 完成，## 群組，連線寫成「甲 -> 乙 : 說明」。存檔後白板會更新 -->";
 
-    sealed record Row(string Title, bool? Done, int Parent, int Group);
-    sealed record Doc(string Name, List<string> Groups, List<Row> Rows, List<(int From, int To, string Label)> Links);
+    sealed record Row(string Title, bool? Done, int Parent, int Group, int SourceLineNumber);
+    sealed record Doc(string Name, List<(string Title, int SourceLineNumber)> Groups, List<Row> Rows, List<(int From, int To, string Label)> Links);
 
     [GeneratedRegex(@"^[-*](\s+|$)")] private static partial Regex Bullet();
     [GeneratedRegex(@"^\[([ xX])\]\s*(.*)$")] private static partial Regex Check();
@@ -104,7 +104,7 @@ static partial class BoardOutline
 
     static (Doc? Doc, string? Problem) Parse(string text)
     {
-        var (name, groups, rows) = ("", new List<string>(), new List<Row>());
+        var (name, groups, rows) = ("", new List<(string, int)>(), new List<Row>());
         var links = new List<(int No, string[] Ends)>();
         var open = new Stack<(int Indent, int Row)>();
         var lines = text.TrimStart('\uFEFF').ReplaceLineEndings("\n").Split('\n');
@@ -117,7 +117,7 @@ static partial class BoardOutline
             {
                 var title = body[head.Length..].Trim();
                 if (title.Length == 0) return Bad("# 後面要有名稱。");
-                if (head.Groups[1].Length > 1) { groups.Add(title); open.Clear(); }
+                if (head.Groups[1].Length > 1) { groups.Add((title, i + 1)); open.Clear(); }
                 else if (name.Length > 0 || rows.Count + links.Count + groups.Count > 0) return Bad("一個 # 是白板名稱，只能寫在最前面；群組用兩個 ##。");
                 else name = title;
                 continue;
@@ -141,7 +141,7 @@ static partial class BoardOutline
             while (open.TryPeek(out var top) && top.Indent > indent) { open.Pop(); back = true; }
             if (open.TryPeek(out var same) && same.Indent == indent) open.Pop();
             else if (back) return Bad("縮排對不上前面任何一層。");
-            rows.Add(new(body, done, open.TryPeek(out var parent) ? parent.Row : -1, groups.Count - 1));
+            rows.Add(new(body, done, open.TryPeek(out var parent) ? parent.Row : -1, groups.Count - 1, i + 1));
             open.Push((indent, rows.Count - 1));
         }
 
@@ -182,7 +182,7 @@ static partial class BoardOutline
         var auto = IsAuto(board, tasks, was);
         var home = board.Nodes.ToDictionary(n => n, n => n.GroupId);
 
-        var groups = MatchGroups(doc.Groups, was.Groups);
+        var groups = MatchGroups([.. doc.Groups.Select(g => g.Title)], was.Groups);
         var kept = board.Nodes.Where(n => n.Kind == "group" && !was.Groups.Contains(n)).Concat(groups).Select(g => g.Id).ToHashSet();
         var nodes = MatchNodes(doc.Rows, groups, was, lost);
         lost?.AddRange(was.Titles.Keys.Except(nodes));
@@ -221,6 +221,22 @@ static partial class BoardOutline
         else Place(board, doc.Rows, nodes, groups, home);
         return null;
     }
+
+    // 節點或群組寫在第幾行（從 1 開始）；文字裡沒有，或文字有錯，就是 null。
+    public static int? LineOf(string text, BoardData board, List<TodoTask> tasks, string id)
+    {
+        if (Parse(text).Doc is not { } doc) return null;
+        var was = new View(Copy(board), tasks); // 對群組時會改名稱，不能動到真的白板
+        var groups = MatchGroups([.. doc.Groups.Select(g => g.Title)], was.Groups);
+        if (Array.FindIndex(groups, g => g.Id == id) is >= 0 and var group) return doc.Groups[group].SourceLineNumber;
+        return Array.FindIndex(MatchNodes(doc.Rows, groups, was, null), n => n.Id == id) is >= 0 and var row ? doc.Rows[row].SourceLineNumber : null;
+    }
+
+    // 連線指得到的名稱。直接看文字，寫到一半、還沒套用到白板的也算；重複的分不出來，不列。
+    public static List<string> Names(string text) => text.Split('\n').Select(l => l.Trim())
+        .Where(l => !l.StartsWith("<!--") && !l.Contains("->") && !Heading().IsMatch(l)).Select(l => Bullet().Replace(l, ""))
+        .Select(l => Check().Match(l) is { Success: true } check ? check.Groups[2].Value : l)
+        .Where(l => l.Length > 0).GroupBy(l => l).Where(g => g.Count() == 1).Select(g => g.Key).ToList();
 
     static BoardNode[] MatchGroups(List<string> titles, List<BoardNode> old)
     {

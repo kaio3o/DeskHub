@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 
 namespace DeskHub;
@@ -10,15 +11,26 @@ namespace DeskHub;
 // 首頁：現在該做什麼。每區只列幾筆，完整內容回到各自的頁面。
 sealed class HomeView : UserControl, IWorkspaceTabView
 {
-    const int MaxToday = 5, MaxEvents = 3, MaxInbox = 3, MaxBoards = 2, MaxNotes = 2;
+    const int ShownToday = 3, MaxInbox = 3, MaxBoards = 2, MaxNotes = 2;
 
+    const double Fade = 30, RingSize = 104, RingStroke = 9;
+
+    readonly TextBlock clock = new() { FontSize = 34, FontWeight = FontWeights.SemiBold }, date = new() { FontSize = 14, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 0, 7) };
+    readonly TextBlock syncText = new() { VerticalAlignment = VerticalAlignment.Center };
+    readonly Ellipse syncDot = new() { Width = 8, Height = 8, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+    readonly Button sync;
     readonly QuickInput input = new();
     readonly TextBlock hint = new() { FontSize = 12, Margin = new Thickness(6, 6, 0, 0) };
     readonly TimeAxis axis = new();
-    readonly StackPanel today = new(), inbox = new(), recent = new();
+    readonly StackPanel today = new();
+    readonly ScrollViewer todayScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, PanningMode = PanningMode.VerticalOnly, Focusable = false };
+    readonly Ellipse ringDone = new() { StrokeThickness = RingStroke, StrokeDashCap = PenLineCap.Round, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new RotateTransform(-90) };
+    readonly TextBlock ringText = new() { FontSize = 21, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center }, ringLeft = new() { FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center };
+    readonly Grid ring;
+    readonly StackPanel inbox = new(), recent = new();
     readonly Border inboxPanel, recentPanel;
     readonly StackPanel page = new() { MaxWidth = 1080, Margin = new Thickness(32, 12, 32, 40) };
-    readonly DispatcherTimer minute = new() { Interval = TimeSpan.FromMinutes(1) };
+    readonly DispatcherTimer minute = new();
     bool dirty = true;
 
     public Action? OpenInbox { get; init; }
@@ -37,6 +49,18 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         };
         input.InputBox.TextChanged += (_, _) => { if (input.InputBox.Text.Length > 0) hint.Text = ""; };
 
+        sync = Ui.Btn("", null, () => MainWindow.PressGoogle(sync!, (text, error) =>
+        {
+            hint.Text = text;
+            hint.SetResourceReference(TextBlock.ForegroundProperty, error ? "Error" : "Accent");
+        }), "WsGhost");
+        sync.Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { syncDot, syncText } };
+        sync.VerticalAlignment = VerticalAlignment.Bottom;
+        clock.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+        date.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
+        DockPanel.SetDock(sync, Dock.Right);
+        var top = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 0, 0, 10), Children = { sync, clock, date } };
+
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 18) };
         void Add(string text, string glyph, Action go, string tip)
         {
@@ -49,6 +73,22 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         Add("規劃今天", "\uE73E", DailyPlan.Open, "從待辦池挑今天要做的事");
         Add("截圖轉文字", "\uE8C6", ImageText.CaptureToNote, "把剪貼簿裡的截圖存成文字隨手記");
 
+        var track = new Ellipse { StrokeThickness = RingStroke };
+        track.SetResourceReference(Shape.StrokeProperty, "OutlineVariant");
+        ringDone.SetResourceReference(Shape.StrokeProperty, "Accent");
+        ringText.SetResourceReference(TextBlock.ForegroundProperty, "Text");
+        ringLeft.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
+        ring = new Grid
+        {
+            Width = RingSize, Height = RingSize, Margin = new Thickness(4, 0, 20, 8), VerticalAlignment = VerticalAlignment.Center,
+            Children = { track, ringDone, new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { ringText, ringLeft } } },
+        };
+        Motion.SetSmoothWheel(todayScroll, true);
+        todayScroll.Content = today;
+        today.SizeChanged += (_, _) => FitToday();
+        todayScroll.ScrollChanged += (_, _) => FadeToday();
+        var todayPanel = new StackPanel { Children = { Heading("今天", Ui.Btn("看時間線", null, () => OpenTimeline?.Invoke(), "WsGhost")), new DockPanel { Children = { ring, todayScroll } } } };
+
         axis.DayPicked = day => DayPicked?.Invoke(day);
         (inboxPanel, recentPanel) = (Panel(inbox), Panel(recent));
         var right = new StackPanel { Children = { inboxPanel, recentPanel } };
@@ -56,20 +96,35 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         var columns = new Grid
         {
             ColumnDefinitions = { new() { Width = new GridLength(3, GridUnitType.Star) }, new() { Width = new GridLength(16) }, new() { Width = new GridLength(2, GridUnitType.Star) } },
-            Children = { Panel(today), right },
+            Children = { Panel(todayPanel), right },
         };
-        foreach (var part in new UIElement[] { input, hint, buttons, Panel(axis), columns }) page.Children.Add(part);
+        foreach (var part in new UIElement[] { top, input, hint, buttons, Panel(axis), columns }) page.Children.Add(part);
 
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = page };
         Motion.SetSmoothWheel(scroll, true);
         Content = scroll;
 
-        minute.Tick += (_, _) => { MarkDirty(); EnsureSynced(); }; // 現在線、逾期和已經結束的行程會隨時間變
+        minute.Tick += (_, _) => { MarkDirty(); EnsureSynced(); NextMinute(); }; // 現在線、逾期和已經結束的行程會隨時間變
         IsVisibleChanged += (_, _) =>
         {
             minute.IsEnabled = IsVisible;
-            if (IsVisible) { MarkDirty(); EnsureSynced(); }
+            GoogleCalendarService.StateChanged -= RenderSync; // 靜態事件，離開畫面就要放掉
+            if (!IsVisible) return;
+            GoogleCalendarService.StateChanged += RenderSync;
+            NextMinute();
+            MarkDirty();
+            EnsureSynced();
         };
+    }
+
+    // 對準整分，時鐘才不會慢
+    void NextMinute() => minute.Interval = TimeSpan.FromSeconds(60.05 - DateTime.Now.TimeOfDay.TotalSeconds % 60);
+
+    void RenderSync()
+    {
+        var (text, dot, tip) = MainWindow.GoogleState();
+        (syncText.Text, syncDot.Fill, sync.ToolTip) = (text, Ui.Res(dot), tip);
+        AutomationProperties.SetName(sync, text);
     }
 
     public void MarkDirty() => dirty = true;
@@ -79,6 +134,8 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         if (!dirty) return;
         dirty = false;
         _ = GoogleCalendarService.EnsureRangeAsync(DateTime.Today, DateTime.Today.AddDays(14));
+        (clock.Text, date.Text) = ($"{DateTime.Now:HH:mm}", $"{DateTime.Now:M月d日} 週{"日一二三四五六"[(int)DateTime.Now.DayOfWeek]}");
+        RenderSync();
         axis.Render();
         RenderToday();
         RenderInbox();
@@ -90,19 +147,55 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         [.. Hub.LiveTasks.Where(t => !t.IsDone && !t.RepeatedToday && (t.DueDate?.Date <= DateTime.Today || t.PlannedFor?.Date == DateTime.Today))
             .OrderBy(t => t.DueDate ?? DateTime.Today).ThenBy(t => t.DueTime ?? TimeSpan.MaxValue)];
 
+    // 今天做完的，重複任務也算。
+    internal static int DoneToday() => Hub.LiveTasks.Count(t => t.RepeatedToday || (t.IsDone && t.CompletedAt?.Date == DateTime.Today));
+
     void RenderToday()
     {
         today.Children.Clear();
-        today.Children.Add(Heading("今天", Ui.Btn("看時間線", null, () => OpenTimeline?.Invoke(), "WsGhost")));
-        var events = Hub.EventsOn(DateTime.Today).Where(e => e.IsAllDay || e.End > DateTime.Now).ToList();
-        var tasks = TodayTasks();
-        var fewEvents = events.Take(MaxEvents).ToList();
-        var fewTasks = tasks.Take(MaxToday - fewEvents.Count).ToList();
-        foreach (var ev in fewEvents) today.Children.Add(TimelineView.BuildEventCard(ev));
-        foreach (var task in fewTasks) today.Children.Add(TimelineView.BuildTaskCard(task));
-        var left = events.Count + tasks.Count - fewEvents.Count - fewTasks.Count;
-        if (events.Count + tasks.Count == 0) today.Children.Add(Quiet("今天沒有要處理的事。"));
-        else if (left > 0) today.Children.Add(Quiet($"還有 {left} 項"));
+        var (tasks, done) = (TodayTasks(), DoneToday());
+        foreach (var ev in Hub.EventsOn(DateTime.Today).Where(e => e.IsAllDay || e.End > DateTime.Now)) today.Children.Add(TimelineView.BuildEventCard(ev));
+        foreach (var task in tasks) today.Children.Add(TimelineView.BuildTaskCard(task));
+        if (today.Children.Count == 0) today.Children.Add(Quiet(done > 0 ? "今天的待辦都完成了。" : "今天沒有要處理的事。"));
+
+        var total = done + tasks.Count;
+        ring.Visibility = total > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (total == 0) return;
+        var around = Math.PI * (RingSize - RingStroke) / RingStroke; // 虛線長度以線寬為單位
+        ringDone.StrokeDashArray = [around * done / total, around * 2];
+        ringDone.Visibility = done > 0 ? Visibility.Visible : Visibility.Hidden;
+        (ringText.Text, ringLeft.Text) = ($"{done}/{total}", tasks.Count > 0 ? $"還有 {tasks.Count} 項" : "都完成了");
+        AutomationProperties.SetName(ring, $"今天待辦完成 {done} 項，共 {total} 項");
+    }
+
+    // 剛好露出三項，再多露一點下一項，看得出還能往下捲。
+    void FitToday()
+    {
+        var cards = today.Children.OfType<FrameworkElement>().ToList();
+        todayScroll.MaxHeight = cards.Count <= ShownToday ? double.PositiveInfinity : cards.Take(ShownToday).Sum(c => c.ActualHeight + c.Margin.Top + c.Margin.Bottom) + Fade;
+    }
+
+    // 上面或下面還有項目時，那一側漸漸變透明。只有幾張卡片，遮罩不會卡。
+    void FadeToday()
+    {
+        var (height, above, below) = (todayScroll.ActualHeight, todayScroll.VerticalOffset > 0.5, todayScroll.VerticalOffset < todayScroll.ScrollableHeight - 0.5);
+        if (height <= 0 || !above && !below) { todayScroll.OpacityMask = null; return; }
+        static Color Alpha(bool faded) => Color.FromArgb(faded ? (byte)0x30 : (byte)0xFF, 0, 0, 0);
+        todayScroll.OpacityMask = new LinearGradientBrush(
+            [new(Alpha(above), 0), new(Colors.Black, Fade / height), new(Colors.Black, 1 - Fade / height), new(Alpha(below), 1)], 90)
+        {
+            MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, 0), EndPoint = new Point(0, height),
+        };
+    }
+
+    internal (bool Above, bool Below) FadesAt(double offset) // 自我測試用
+    {
+        MarkDirty();
+        EnsureSynced();
+        UpdateLayout();
+        todayScroll.ScrollToVerticalOffset(offset);
+        UpdateLayout();
+        return todayScroll.OpacityMask is LinearGradientBrush mask ? (mask.GradientStops[0].Color.A < 255, mask.GradientStops[^1].Color.A < 255) : default;
     }
 
     void RenderInbox()

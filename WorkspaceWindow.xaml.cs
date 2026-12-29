@@ -93,6 +93,7 @@ public partial class WorkspaceWindow : Window
     }
 
     internal static void BoardListChanged() => instance?.boardView?.RenderBoardTabs();
+    internal static HomeView? HomeViewForTest => instance?.homeView;
     internal static CanvasBoardView? BoardViewForTest => instance?.boardView;
 
     internal static bool MapMoves(Point to) // 自我測試用

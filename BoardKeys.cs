@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using ICSharpCode.AvalonEdit.Editing;
 using Path = System.Windows.Shapes.Path;
 
 namespace DeskHub;
@@ -159,7 +160,7 @@ sealed partial class CanvasBoardView
 
     void OnBoardKey(object sender, KeyEventArgs e)
     {
-        if (Keyboard.FocusedElement is TextBox) return;
+        if (Keyboard.FocusedElement is TextBox or TextArea) return;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var mods = Keyboard.Modifiers;
         if (key == Key.Space && mods == ModifierKeys.None && viewport.IsKeyboardFocused)

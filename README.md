@@ -22,7 +22,7 @@
 
 ## 技術亮點
 
-- **輕量且原則上零第三方依賴**：目前只用 .NET 10、WPF 與 Windows 內建 API，動畫、白板、OAuth 和 JSON 存檔都是自己寫的；若有輕量且完全符合需求的第三方套件，有條件允許引入。
+- **輕量、幾乎零第三方依賴**：以 .NET 10、WPF 與 Windows 內建 API 為主，唯一的第三方套件是大綱用的文字編輯器 [AvalonEdit](https://github.com/icsharpcode/AvalonEdit)；動畫、白板、OAuth 和 JSON 存檔都是自己寫的；若有輕量且完全符合需求的第三方套件，有條件允許引入。
 - **桌面層視窗**：以 Win32 把視窗固定在 `HWND_BOTTOM`，owner 設為 `Progman`，按 `Win+D` 也留在桌面上，而且照常能點（[DesktopLayer.cs](DesktopLayer.cs)）。
 - **手寫 Google OAuth**：PKCE 授權流程與日曆 API 都直接用 `HttpClient`，憑證以 Windows DPAPI 加密保存（[GoogleCalendarService.cs](GoogleCalendarService.cs)）。
 - **自製無限白板**：以 `MatrixTransform.Inverse` 換算座標，支援縮放、平移、吸附、群組、復原和可一直往下鑽的子白板（[CanvasBoardView.cs](CanvasBoardView.cs)）。
@@ -34,7 +34,7 @@
 ### 開發中（下一版）
 
 **首頁**
-- **新的首頁**：快速輸入、可切換範圍的橫向時間軸、今天要做的事、收件匣和最近使用放在同一頁。收件匣改從首頁進入。
+- **新的首頁**：時間與 Google 同步狀態、快速輸入、可切換範圍的橫向時間軸、今天要做的事（完成進度加可捲動清單）、收件匣和最近使用放在同一頁。收件匣改從首頁進入。
 
 **收集與整理**
 - **收件匣**：從瀏覽器或 AI 帶進來的項目先放這裡，確認後才進待辦池、看板或今日；確認前不會出現在看板、時間線、提醒和 Google 日曆。同一個來源重複送進來會自動略過。
@@ -51,7 +51,7 @@
 - **整理待辦池**：找出放太久的任務，決定保留、排進看板或刪除。
 
 **白板**
-- **大綱**：在白板旁邊直接寫縮排文字，圖邊打邊更新；在圖上改，文字也會跟著變。
+- **大綱**：在白板旁邊直接寫縮排文字，圖邊打邊更新；在圖上改，文字也會跟著變。有語法上色，打 `->` 會列出可以連的名稱，雙擊節點會跳到它那一行。
 - **用 VS Code 編輯白板**：在白板按右鍵直接打開專案資料夾，文字檔和白板互相更新。
 - **匯出與匯入**：匯出成 PNG、Markdown、Mermaid 或 JSON，JSON 可以再匯入成新白板。
 - **小地圖與顯示整塊**：右下角小地圖可以點或拖曳，`Ctrl+9` 顯示整塊白板。
@@ -241,6 +241,8 @@ dotnet publish DeskHub.Mcp -c Release -r win-x64 --self-contained true -p:Publis
 2. 直接打字，停下約半秒後圖就更新；切換畫布或按 `Esc` 也會立刻更新。
 
 - `Tab` 縮排、`Shift+Tab` 往外退，可以一次選好幾行。`Enter` 自動接下一個項目，空的項目再按一次就往外退。
+- 打 `->` 會列出可以連的名稱，繼續打字會篩選，按 `Enter` 或 `Tab` 填入。同名的項目分不出是哪一個，所以不會列出來。
+- 大綱開著時，雙擊節點或群組標題會跳到它那一行；要編輯內容改按 `F2` 或右鍵選單。圖片、檔案這類不在文字裡的節點照常打開。
 - 在文字區按 `Ctrl+Z` 是復原打字；點一下畫布再按，就把剛才那段打字造成的修改一次復原。
 - 寫法和下面的 VS Code 相同，兩邊可以一起用。寫法、會保留的內容和待辦的規則也一樣。
 
@@ -488,7 +490,7 @@ dotnet run --project DeskHub.Mcp -c Release -- --selftest .\bin\Release\net10.0-
 | `SearchPalette.cs`、`Focus.cs`、`TaskFiles.cs`、`ImageText.cs` | 全域搜尋、番茄鐘與每日規劃、任務附件、截圖轉文字 |
 | `InboxView.cs`、`WeeklyReviewView.cs`、`BacklogCleanup.cs` | 收件匣、每週回顧、整理待辦池 |
 | `BoardTemplates.cs` | 白板模板 |
-| `BoardOutlinePane.cs` | 白板旁的大綱文字區 |
+| `BoardOutlinePane.cs`、`Outline.xshd` | 白板旁的大綱文字區、語法上色規則 |
 | `BoardText.cs` | 白板與文字檔互相轉換、雙向同步 |
 | `Imports.cs` | 定期匯入收件匣、GitHub issue（Google Tasks 在 `GoogleCalendarService.cs`） |
 | `BookmarkletServer.cs` | 瀏覽器書籤按鈕的本機接收端 |
@@ -514,4 +516,4 @@ dotnet run --project DeskHub.Mcp -c Release -- --selftest .\bin\Release\net10.0-
 
 ## 授權
 
-以 [MIT License](LICENSE) 釋出。
+以 [MIT License](LICENSE) 釋出。大綱使用的 [AvalonEdit](https://github.com/icsharpcode/AvalonEdit) 也是 MIT License，著作權屬於 AlphaSierraPapa for the SharpDevelop Team。

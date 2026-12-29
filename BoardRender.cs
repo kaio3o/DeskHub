@@ -479,7 +479,7 @@ sealed partial class CanvasBoardView
             ctrl = Keyboard.Modifiers == ModifierKeys.Control; // 點擊是加選，拖曳是複製，放開或移動時才知道
             if (!ctrl && e.ClickCount == 2)
             {
-                EditNode(node);
+                if (!JumpToOutline(node)) EditNode(node);
                 return;
             }
             if (!ctrl)

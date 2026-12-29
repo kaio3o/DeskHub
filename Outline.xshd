@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!-- 大綱的上色規則。顏色在 BoardOutlinePane.cs 對應到主題；這裡的空格和 # 要跳脫 -->
+<SyntaxDefinition name="DeskHub Outline" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+  <Color name="Heading" fontWeight="bold"/>
+  <Color name="Mark"/>
+  <Color name="Done"/>
+  <Color name="Arrow" fontWeight="bold"/>
+  <Color name="Label"/>
+  <RuleSet>
+    <Rule color="Mark">^\s*&lt;!--.*--&gt;\s*$</Rule>
+    <Rule color="Heading">^\s*\#+(\s.*|$)</Rule>
+    <Rule color="Done">^\s*([-*]\s+)?\[[xX]\](?!.*-&gt;).*$</Rule>
+    <Rule color="Mark">^\s*[-*](?=\s|$)</Rule>
+    <Rule color="Arrow">(?&lt;=^\s*([-*]\s+)?)\[\ \]</Rule>
+    <Rule color="Arrow">-&gt;</Rule>
+    <Rule color="Label">(?&lt;=-&gt;[^:：]*)[:：].*$</Rule>
+  </RuleSet>
+</SyntaxDefinition>
