@@ -160,6 +160,9 @@ static class SelfTest
         Check(data.ReadBoard("b")!.Nodes is { Count: 3 } rest && rest.All(n => n.GroupId == null), "刪群組保留成員");
         var many = string.Join(",", Enumerable.Repeat("""{"type":"disconnect","edgeId":"x"}""", 101));
         Throws("LIMIT_EXCEEDED", "一批最多 100 筆", () => Run(data, "apply_board_ops", $$"""{"boardId":"b","ops":[{{many}}]}"""));
+        var compact = Run(data, "get_board", """{"boardId":"b","compact":true}""")["board"]!;
+        Check((string?)compact["edges"]![0] == "1->2" && (int)compact["nodes"]![1]!["n"]! == 2 && compact["nodes"]![0]!["id"] == null
+            && (string?)compact["revision"] == (string?)Run(data, "get_board", """{"boardId":"b"}""")["board"]!["revision"], "精簡模式用編號代替 ID，revision 不變");
         // 子白板、跨元件搜尋、軟刪除、行程
         var nodeId = data.ReadBoard("b")!.Nodes.First(n => n.Title == "A").Id;
         var childArgs = $$"""{"boardId":"b","nodeId":"{{nodeId}}"}""";
@@ -296,6 +299,9 @@ static class SelfTest
         Check(ocean.Colors["Accent"] == "#38BDF8", "複製不會動到內建主題");
         foreach (var bad in new[] { "red", "#12345", "#112233 #445566 145" })
             Throws("INVALID_ARGS", $"擋下不合法的顏色 {bad}", () => Run(data, "save_theme", $$"""{"name":"x","colors":{"Text":"{{bad}}"} }"""));
+        Throws("INVALID_ARGS", "不認得的顏色鍵名", () => Run(data, "save_theme", """{"name":"x","colors":{"Nope":"#112233"}}"""));
+        Throws("INVALID_ARGS", "顏色要是文字", () => Run(data, "save_theme", """{"name":"x","colors":{"Text":1}}"""));
+        Check(Run(data, "get_theme", "{}")["colorGuide"] is JsonObject guide && guide.Count == ThemeKeys.Colors.Length, "get_theme 說明每個顏色的用途");
         Throws("INVALID_ARGS", "底色必須不透明", () => Run(data, "save_theme", """{"name":"x","colors":{"DialogPanel":"#80112233"}}"""));
         Throws("INVALID_ARGS", "字型不收路徑", () => Run(data, "save_theme", """{"name":"x","font":"file:///C:/x/#Font"}"""));
         var dim = Run(data, "save_theme", $$"""{"themeId":"{{made["id"]}}","colors":{"Text":"#0F1826","RootBackground":"#112233 #445566 145"},"expectedRevision":"{{made["revision"]}}"}""");
@@ -354,6 +360,16 @@ static class SelfTest
         }
     }
 
+    static async Task<(int Code, string Output)> CliAsync(string dataDir, params string[] args)
+    {
+        var info = new ProcessStartInfo(Environment.ProcessPath!, ["call", .. args]) { RedirectStandardOutput = true, StandardOutputEncoding = new UTF8Encoding(false) };
+        info.Environment["DESKHUB_DATA_DIR"] = dataDir;
+        using var process = Process.Start(info)!;
+        var output = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, output);
+    }
+
     static async Task ToolsAsync(Client client, string mode, string boardId)
     {
         var note = await client.CallAsync("create_note", """{"content":"買牛奶\n兩瓶 🥛","colorTag":"amber"}""");
@@ -366,7 +382,11 @@ static class SelfTest
         var task = await client.CallAsync("promote_note_to_task", $$"""{"noteId":"{{noteId}}","dueDate":"2026-12-31"}""");
         var taskId = (string?)task["task"]?["id"];
         Check((string?)task["task"]?["title"] == "買牛奶", $"{mode} 隨手記轉任務");
-        Check((int?)(await client.CallAsync("upsert_task", $$"""{"id":"{{taskId}}","column":1,"steps":[{"name":"出門","done":false}]}"""))["task"]?["column"] == 1, $"{mode} 更新任務");
+        Check((int?)(await client.CallAsync("upsert_task", $$"""{"id":"{{taskId}}","column":1,"steps":[{"name":"出門","done":true},{"name":"回家"}]}"""))["task"]?["column"] == 1, $"{mode} 更新任務");
+        var listed = (JsonObject)(await client.CallAsync("list_tasks", """{"query":"買牛奶"}"""))["tasks"]![0]!;
+        Check(!listed.ContainsKey("inBacklog") && !listed.ContainsKey("completedAt") && !listed.ContainsKey("repeat") && (int?)listed["column"] == 1
+            && (bool?)listed["steps"]![0]!["done"] == true && listed["steps"]![1] is JsonObject { Count: 1 }, $"{mode} 省略空值，保留 0 和 true");
+        Check((string?)(await client.CallAsync("upsert_task", $$"""{"id":"{{taskId}}","expectedRevision":"{{listed["revision"]}}"}"""))["task"]?["revision"] == (string?)listed["revision"], $"{mode} 省略空值後 revision 仍可用");
         Check((int?)(await client.CallAsync("list_tasks", """{"dueFrom":"2026-12-31","dueTo":"2026-12-31"}"""))["count"] == 1, $"{mode} 依截止日列任務");
 
         Check(((JsonArray)(await client.CallAsync("list_boards"))["boards"]!).Any(b => (string)b!["id"]! == boardId), $"{mode} 列出白板");
@@ -431,6 +451,12 @@ static class SelfTest
             File.WriteAllText(Path.Combine(dir, "settings.json"), """{"LastBoardId":"keep"}""");
             await ThemeToolsAsync(client, "offline-file", dir);
         }
+
+        // 命令列：中文參數、型別轉換、只能讀
+        var (code, text) = await CliAsync(dir, "list_tasks", "query=牛奶", "column=1", "limit=1");
+        Check(code == 0 && (string?)Args(text)["tasks"]?[0]?["title"] == "買牛奶", "命令列讀取任務");
+        Check(await CliAsync(dir, "create_note", "content=x") is (1, ""), "命令列不能寫入");
+        Check(await CliAsync(dir, "list_tasks", "column=abc") is (1, "") && await CliAsync(dir, "list_tasks", "oops") is (1, ""), "命令列參數錯誤時回傳 1，stdout 不輸出");
 
         // 兩個實例同時寫
         async Task Write(string who)

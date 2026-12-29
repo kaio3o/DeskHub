@@ -6,6 +6,7 @@ using DeskHub;
 using DeskHub.Mcp;
 
 if (args is ["--selftest", ..]) return await SelfTest.RunAsync(args.ElementAtOrDefault(1));
+if (args is ["call", ..]) return await Cli.RunAsync(args[1..]);
 
 // stdout 只能有 JSON-RPC 訊息，其他輸出一律走 stderr。
 using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
@@ -17,6 +18,29 @@ return 0;
 
 namespace DeskHub.Mcp
 {
+    // call <工具> key=value...：把讀取結果印成一行 JSON，方便先篩選再交給 AI。只能讀；要改資料請走 MCP。
+    static class Cli
+    {
+        public static async Task<int> RunAsync(string[] args)
+        {
+            // 接到管線或檔案時固定用 UTF-8，不跟著主控台的字碼頁
+            if (Console.IsOutputRedirected) Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
+            if (Console.IsErrorRedirected) Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+            try
+            {
+                if (args is not [var name, .. var pairs] || !ToolSchemas.ReadOnlyNames.Contains(name))
+                    throw HubTools.Invalid($"Usage: DeskHub.Mcp.exe call <tool> [key=value ...]. Read-only tools: {string.Join(", ", ToolSchemas.ReadOnlyNames)}");
+                Console.WriteLine(Wire.Text(await Router.CallAsync(name, ToolSchemas.ParseArgs(name, pairs))));
+                return 0;
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"{(e as ToolException)?.Code ?? ToolException.InternalError}: {e.Message}");
+                return 1;
+            }
+        }
+    }
+
     // MCP stdio 的 JSON-RPC 2.0 邊界。
     static class McpServer
     {

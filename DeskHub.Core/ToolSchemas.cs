@@ -113,7 +113,7 @@ static class ToolSchemas
         ["nodeIds"] = List(Id(), 1000, "group_nodes 必填。"),
     }, "type");
 
-    static JsonObject Num(int min, int max, string about)
+    static JsonObject Num(int min, int max, string? about = null)
     {
         var schema = Type("number", about);
         (schema["minimum"], schema["maximum"]) = (min, max);
@@ -122,6 +122,14 @@ static class ToolSchemas
 
     static JsonObject Map(IEnumerable<(string Key, JsonObject Value)> properties) =>
         Obj(new([.. properties.Select(p => KeyValuePair.Create<string, JsonNode?>(p.Key, p.Value))]));
+
+    // 鍵名不逐一列出（39 個很佔 token），由 ThemeFiles.Check 擋下不認得的。
+    static JsonObject ColorMap()
+    {
+        var schema = Type("object", "鍵名見 get_theme 的 colorGuide。值是 #RRGGBB 或 #AARRGGBB。");
+        (schema["properties"], schema["additionalProperties"]) = (new JsonObject(), Str(40));
+        return schema;
+    }
 
     static readonly (string Name, string About, JsonObject Input)[] Tools =
     [
@@ -185,7 +193,7 @@ static class ToolSchemas
             ["dueTime"] = NullableTime(),
             ["colorTag"] = OneOf(BoardColors, ColorRule),
             ["repeat"] = OneOf(Repeats.Keys, "重複頻率，review 是遺忘曲線，空字串取消重複。重複任務設成 column 2 時會記為完成，並回到 0、把截止日推到下一次。"),
-            ["steps"] = List(Obj(new() { ["name"] = Title(), ["done"] = Bool() }, "name", "done"), 100),
+            ["steps"] = List(Obj(new() { ["name"] = Title(), ["done"] = Bool("預設 false。") }, "name"), 100),
             ["expectedRevision"] = Revision(),
         })),
         ("list_boards", "列出專案白板與子白板。", Obj(new() { ["includeShelved"] = Bool("包含收起來的白板，預設 false。") })),
@@ -193,6 +201,7 @@ static class ToolSchemas
         {
             ["boardId"] = Id(),
             ["includeGeometry"] = Bool("附上 x/y/width/height，預設 false。"),
+            ["compact"] = Bool("只想看內容時設 true，省很多 token：節點用編號 n 代替 ID，連線寫成「1->2: 文字」，不附色票、連動任務和座標。編號不能拿來修改白板。預設 false。"),
         }, "boardId")),
         ("apply_board_ops", "批次修改一塊白板，最多 100 筆。連動任務的節點改標題、內容或完成狀態時，任務本身也會跟著改。沒給座標時，改完可以再呼叫 auto_layout_board。" + ColorRule, Obj(new()
         {
@@ -235,15 +244,15 @@ static class ToolSchemas
             ["limit"] = Limit(),
         })),
         ("list_themes", "列出內建與自訂的外觀主題，以及目前使用中的是哪一款。", Obj([])),
-        ("get_theme", "讀取一款主題的所有顏色、圓角、邊框與字型。", Obj(new() { ["themeId"] = Id("省略時讀取目前使用中的主題。") })),
-        ("save_theme", "新增或修改自訂主題，只要傳想改的值。沒有 themeId 就新增一款（name 必填）；內建主題不能改，請用 basedOn 複製。存檔不會切換主題，但修改使用中的主題會立即生效。回傳的 contrastProblems 列出看不清楚的文字組合，請修正到清空為止。", Obj(new()
+        ("get_theme", "讀取一款主題的所有顏色、圓角、邊框與字型；colorGuide 說明每個顏色鍵名的用途。", Obj(new() { ["themeId"] = Id("省略時讀取目前使用中的主題。") })),
+        ("save_theme", "新增或修改自訂主題，只要傳想改的值。改顏色前先用 get_theme 看 colorGuide。沒有 themeId 就新增一款（name 必填）；內建主題不能改，請用 basedOn 複製。存檔不會切換主題，但修改使用中的主題會立即生效。回傳的 contrastProblems 列出看不清楚的文字組合，請修正到清空為止。", Obj(new()
         {
             ["themeId"] = Id("要修改的自訂主題 ID。"),
             ["basedOn"] = Id("新增時以哪一款主題為底，預設是使用中的主題。"),
             ["name"] = Str(40),
             ["subtitle"] = Str(40, "一句話說明風格。"),
-            ["colors"] = Map(ThemeKeys.Colors.Select(c => (c.Key, Str(40, c.About)))),
-            ["radius"] = Map(ThemeKeys.Radius.Select(k => (k, Num(0, ThemeKeys.RadiusMax, "圓角半徑")))),
+            ["colors"] = ColorMap(),
+            ["radius"] = Map(ThemeKeys.Radius.Select(k => (k, Num(0, ThemeKeys.RadiusMax)))),
             ["borderWidth"] = Num(0, ThemeKeys.BorderMax, "外框粗細"),
             ["font"] = Title("字型名稱，用逗號分隔，前面的優先。中文字型請放 Microsoft JhengHei UI。"),
             ["expectedRevision"] = Revision(),
@@ -256,10 +265,30 @@ static class ToolSchemas
     public static JsonArray ListAll() => new([.. Tools.Select(t => new JsonObject
     {
         ["name"] = t.Name,
-        ["description"] = t.About,
+        ["description"] = IsReadOnly(t.Name) ? t.About + "沒列出的欄位代表空值或 false。" : t.About,
         ["inputSchema"] = t.Input.DeepClone(),
         ["annotations"] = new JsonObject { ["readOnlyHint"] = IsReadOnly(t.Name) },
     })]);
+
+    public static IEnumerable<string> ReadOnlyNames => Tools.Select(t => t.Name).Where(IsReadOnly);
+
+    // 命令列的 key=value 轉成工具參數；型別錯誤留給 Validate 回報。
+    public static JsonObject ParseArgs(string name, IEnumerable<string> pairs)
+    {
+        var properties = Tools.FirstOrDefault(t => t.Name == name).Input?["properties"];
+        var args = new JsonObject();
+        foreach (var pair in pairs)
+        {
+            if (pair.Split('=', 2) is not [var key, var text]) throw Invalid($"Expected key=value: {pair}");
+            args[key] = (string?)properties?[key]?["type"] switch
+            {
+                "boolean" when bool.TryParse(text, out var flag) => flag,
+                "integer" when int.TryParse(text, out var number) => JsonNode.Parse($"{number}"), // Check 要能轉成 double，直接放 int 不行
+                _ => text,
+            };
+        }
+        return args;
+    }
 
     public static bool Exists(string name) => Tools.Any(t => t.Name == name);
     public static bool IsReadOnly(string name) => name.StartsWith("list_") || name.StartsWith("get_") || name.StartsWith("search_");
@@ -297,7 +326,7 @@ static class ToolSchemas
         foreach (var name in schema["required"] as JsonArray ?? [])
             if (!obj.ContainsKey((string)name!)) throw Invalid($"{at}.{name} is required.");
         foreach (var (key, child) in obj)
-            Check(child, properties[key] as JsonObject ?? throw Invalid($"{at}.{key} is not supported."), $"{at}.{key}");
+            Check(child, properties[key] as JsonObject ?? schema["additionalProperties"] as JsonObject ?? throw Invalid($"{at}.{key} is not supported."), $"{at}.{key}");
     }
 
     static bool Is(JsonNode? value, string type) => (type, value?.GetValueKind() ?? JsonValueKind.Null) switch

@@ -57,6 +57,7 @@
 **AI 工具**
 - **復原 AI 操作**：最近 50 步都能復原；內容在那之後又被改過時會先問，不會直接蓋掉。
 - 新增 6 個 MCP 工具：建立子白板、跨元件搜尋、刪除（進回收桶）、讀取行程、列出與執行復原。
+- **更省 token**：MCP 回傳省略空值，讀白板可以用精簡模式；另外可以從命令列讀取資料。
 
 **其他**
 - 工作站會記得上次的位置和大小；桌面層的右鍵選單加入「開啟工作站」。
@@ -388,6 +389,20 @@ codex mcp add deskhub -- "C:\你的資料夾\DeskHub\DeskHub.Mcp.exe"
 - 請 AI 帶入外部資料時，可以要求「放進收件匣」；帶上來源網址或 ID 就不會重複新增。
 - AI 刪除的任務和隨手記會進回收桶；行程只能讀。不能刪除整塊白板，也碰不到附件、Google 登入資料和主題以外的設定。開啟了 Google 任務同步時，AI 改的任務也會同步過去。
 - 設環境變數 `DESKHUB_MCP_LOG=debug` 可以在 stderr 看到每次呼叫的模式與耗時。
+
+### 從命令列讀取
+
+`DeskHub.Mcp.exe call <工具> key=value ...` 會把結果印成一行 JSON，適合先篩選再交給 AI，或寫進自己的腳本。只能用讀取類的工具（`list_`、`get_`、`search_` 開頭），修改請透過 MCP。
+
+```powershell
+.\DeskHub.Mcp.exe call list_tasks column=1 query=報告
+```
+
+```powershell
+.\DeskHub.Mcp.exe call get_board boardId=白板ID compact=true
+```
+
+輸出是 UTF-8。在 Windows PowerShell 5.1 接管線時若中文變亂碼，先執行 `[Console]::OutputEncoding = [Text.Encoding]::UTF8`。
 
 ### 用 AI 調整主題
 
