@@ -363,7 +363,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
     internal static Border BuildEventCard(GoogleEvent ev, bool flat = false)
     {
         var row = new DockPanel();
-        row.Children.Add(new Border { Width = 4, CornerRadius = new CornerRadius(2), Margin = flat ? new Thickness(8, 0, 18, 0) : new Thickness(0, 0, 12, 0), Background = Palette.Event(ev) });
+        row.Children.Add(new Border { Width = 4, CornerRadius = new CornerRadius(2), Margin = flat ? new Thickness(7, 0, 17, 0) : new Thickness(0, 0, 12, 0), Background = Palette.Event(ev) });
         var time = new TextBlock
         {
             Text = ev.IsAllDay ? "全天" : $"{ev.Start:HH:mm}–{ev.End:HH:mm}",
@@ -414,7 +414,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
         return card;
     }
 
-    internal static Border BuildTaskCard(TodoTask task)
+    internal static Border BuildTaskCard(TodoTask task, bool flat = false)
     {
         var isDone = task.IsDone;
         var isDoing = !isDone && task.Column == 1;
@@ -449,7 +449,7 @@ sealed class TimelineView : UserControl, IWorkspaceTabView
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var openBoard = Ui.Btn(null, "\uF003", () => WorkspaceWindow.OpenTask(task), "WsGhost", "開啟白板");
-        openBoard.Margin = new Thickness(6, 0, 0, 0);
+        openBoard.Margin = new Thickness(6, -3, flat ? -8 : 0, -3); // 首頁讓圖示本身對齊右緣
         actions.Children.Add(openBoard);
 
         var (statusLabel, pillBgKey, pillFgKey) = isDone

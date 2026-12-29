@@ -14,11 +14,11 @@ sealed class TimeAxis : UserControl
 
     static readonly (int Days, string Name)[] Ranges = [(1, "今天"), (3, "3 天"), (7, "一週"), (14, "兩週")];
     const int MaxLanes = 6, MaxPerDay = 3;
-    const double Top = 36, LaneHeight = 36, MaxLabel = 260;
+    const double Top = 40, LaneHeight = 40, CellGap = 12, MaxLabel = 260;
 
     readonly Canvas canvas = new() { ClipToBounds = true };
     readonly WrapPanel allDay = new();
-    readonly Grid grid = new();
+    readonly Grid grid = new() { Margin = new Thickness(0, 0, -CellGap, -CellGap) }; // 每格右邊和下面都留間距，最外圈的往外推掉，格子才會一樣寬
     readonly StackPanel picker = new() { Orientation = Orientation.Horizontal };
     readonly TextBlock more = new() { FontSize = 12, Margin = new Thickness(0, 6, 0, 0) };
 
@@ -104,15 +104,15 @@ sealed class TimeAxis : UserControl
     {
         var body = new StackPanel
         {
-            Margin = new Thickness(8, 4, 8, 5),
+            Margin = new Thickness(9, 1, 0, 1),
             Children =
             {
                 new TextBlock { Text = item.When, FontSize = 11, Foreground = Ui.Res("Subtle"), TextTrimming = TextTrimming.CharacterEllipsis },
                 new TextBlock { Text = item.Title, FontSize = 12.5, Foreground = Ui.Res("Text"), TextTrimming = TextTrimming.CharacterEllipsis },
             },
         };
-        var bar = new Border { Width = 3, Background = item.Color, CornerRadius = new CornerRadius(1.5), Margin = new Thickness(3, 5, 0, 5) };
-        return Clickable(new Border { CornerRadius = new CornerRadius(7), Background = Ui.Res("CardHover"), Margin = new Thickness(0, 0, 0, 5), Child = new DockPanel { Children = { bar, body } } }, item);
+        var bar = new Border { Width = 3, Background = item.Color, CornerRadius = new CornerRadius(1.5) };
+        return Clickable(new Border { Background = Brushes.Transparent, Margin = new Thickness(0, 0, 0, 10), Child = new DockPanel { Children = { bar, body } } }, item);
     }
 
     void DrawGrid()
@@ -131,7 +131,7 @@ sealed class TimeAxis : UserControl
             count += items.Count;
             var week = "日一二三四五六"[(int)day.DayOfWeek];
             var date = Ui.Btn(i == 0 ? $"今天 {day:M/d}" : $"週{week} {day:M/d}", null, () => DayPicked?.Invoke(day), "WsGhost", "在時間線看這一天");
-            date.HorizontalAlignment = HorizontalAlignment.Left;
+            (date.HorizontalAlignment, date.Margin) = (HorizontalAlignment.Left, new Thickness(-HomeView.GhostPad, 0, 0, 4));
             date.Foreground = Ui.Res(i == 0 ? "Accent" : items.Count > 0 ? "Text" : "Subtle");
             var cell = new StackPanel { Children = { date } };
             bool Over(Item item) => !item.AllDay && item.End < DateTime.Now;
@@ -141,12 +141,17 @@ sealed class TimeAxis : UserControl
                 if (Over(item)) chip.Opacity = 0.5;
                 cell.Children.Add(chip);
             }
-            if (items.Count > MaxPerDay) cell.Children.Add(Ui.Btn($"還有 {items.Count - MaxPerDay} 項", null, () => DayPicked?.Invoke(day), "WsGhost", "在時間線看這一天"));
+            if (items.Count > MaxPerDay)
+            {
+                var rest = Ui.Btn($"還有 {items.Count - MaxPerDay} 項", null, () => DayPicked?.Invoke(day), "WsGhost", "在時間線看這一天");
+                (rest.HorizontalAlignment, rest.Margin) = (HorizontalAlignment.Left, new Thickness(-HomeView.GhostPad, -4, 0, 0));
+                cell.Children.Add(rest);
+            }
             var frame = new Border
             {
                 MinHeight = 96,
-                Margin = new Thickness(0, 0, (i + 1) % columns == 0 ? 0 : 6, 6),
-                Padding = new Thickness(5, 3, 5, 2),
+                Margin = new Thickness(0, 0, CellGap, CellGap),
+                Padding = new Thickness(12, 6, 8, 4),
                 CornerRadius = new CornerRadius(10),
                 BorderThickness = new Thickness(1),
                 BorderBrush = Ui.Res(i == 0 ? "Accent" : "OutlineVariant"),
@@ -171,7 +176,7 @@ sealed class TimeAxis : UserControl
         {
             var chip = Chip(item);
             chip.MaxWidth = 240;
-            chip.Margin = new Thickness(0, 0, 6, 8);
+            chip.Margin = new Thickness(0, 0, HomeView.Gap, 12);
             allDay.Children.Add(chip);
         }
 

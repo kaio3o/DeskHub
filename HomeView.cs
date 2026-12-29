@@ -13,14 +13,18 @@ sealed class HomeView : UserControl, IWorkspaceTabView
 {
     const int ShownToday = 3, MaxInbox = 3, MaxBoards = 2, MaxNotes = 2;
 
-    const double Fade = 30, RingSize = 104, RingStroke = 6;
+    // 首頁的網格：區塊間距和內距都是 Gap，所有文字都落在區塊內距的那條線上。
+    // GhostPad 是無底按鈕文字到按鈕邊緣的距離，往外推這麼多，文字才會對齊。
+    internal const double Gap = 24, GhostPad = 11;
+    const double Edge = Gap + 1; // 加上區塊的框線
+    const double Fade = 30, RingSize = 112, RingStroke = 6;
 
     readonly TextBlock clock = new() { FontSize = 46, FontWeight = FontWeights.Light }, date = new() { FontSize = 15, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(14, 0, 0, 10) };
     readonly TextBlock syncText = new() { VerticalAlignment = VerticalAlignment.Center };
     readonly Ellipse syncDot = new() { Width = 8, Height = 8, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
     readonly Button sync;
     readonly QuickInput input = new();
-    readonly TextBlock hint = new() { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Right, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 6, 0) };
+    readonly TextBlock hint = new() { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Right, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 0, 0) };
     readonly TimeAxis axis = new();
     readonly StackPanel today = new();
     readonly ScrollViewer todayScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, PanningMode = PanningMode.VerticalOnly, Focusable = false };
@@ -29,7 +33,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
     readonly Grid ring;
     readonly StackPanel inbox = new(), recent = new();
     readonly Border inboxPanel, recentPanel;
-    readonly StackPanel page = new() { MaxWidth = 1080, Margin = new Thickness(32, 12, 32, 40) };
+    readonly StackPanel page = new() { MaxWidth = 1160, Margin = new Thickness(40, 0, 40, 40) };
     readonly DispatcherTimer minute = new();
     bool dirty = true;
 
@@ -55,11 +59,11 @@ sealed class HomeView : UserControl, IWorkspaceTabView
             hint.SetResourceReference(TextBlock.ForegroundProperty, error ? "Error" : "Accent");
         }), "WsGhost");
         sync.Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { syncDot, syncText } };
-        (sync.VerticalAlignment, sync.Margin) = (VerticalAlignment.Bottom, new Thickness(0, 0, -4, 4));
+        (sync.VerticalAlignment, sync.Margin) = (VerticalAlignment.Bottom, new Thickness(0, 0, -GhostPad, 5));
         clock.SetResourceReference(TextBlock.ForegroundProperty, "Text");
         date.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         DockPanel.SetDock(sync, Dock.Right);
-        var top = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 0, 0, 8), Children = { sync, clock, date } };
+        var top = new DockPanel { LastChildFill = false, Margin = new Thickness(Edge, 0, Edge, 12), Children = { sync, clock, date } };
 
         var buttons = new WrapPanel();
         void Add(string text, string glyph, Action go, string tip)
@@ -73,9 +77,10 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         Add("規劃今天", "\uE73E", DailyPlan.Open, "從待辦池挑今天要做的事");
         Add("截圖轉文字", "\uE8C6", ImageText.CaptureToNote, "把剪貼簿裡的截圖存成文字隨手記");
 
+        ((Border)input.Content).Padding = new Thickness(Edge - 3.5, 10, Edge - 1.5, 10); // 加號和送出鈕也對齊；1.5 是框線，加號自己還有 2
         // 訊息和按鈕同一列，平常不會留一條空白
         DockPanel.SetDock(buttons, Dock.Left);
-        var under = new DockPanel { Margin = new Thickness(4, 8, 0, 20), Children = { buttons, hint } };
+        var under = new DockPanel { Margin = new Thickness(Edge - GhostPad, 12, Edge, Gap), Children = { buttons, hint } };
 
         var track = new Ellipse { StrokeThickness = RingStroke };
         track.SetResourceReference(Shape.StrokeProperty, "OutlineVariant");
@@ -84,7 +89,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         ringLeft.SetResourceReference(TextBlock.ForegroundProperty, "Subtle");
         ring = new Grid
         {
-            Width = RingSize, Height = RingSize, Margin = new Thickness(4, 4, 24, 8), VerticalAlignment = VerticalAlignment.Center,
+            Width = RingSize, Height = RingSize, Margin = new Thickness(0, 0, 32, 0), VerticalAlignment = VerticalAlignment.Center,
             Children = { track, ringDone, new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { ringText, ringLeft } } },
         };
         Motion.SetSmoothWheel(todayScroll, true);
@@ -95,11 +100,13 @@ sealed class HomeView : UserControl, IWorkspaceTabView
 
         axis.DayPicked = day => DayPicked?.Invoke(day);
         (inboxPanel, recentPanel) = (Panel(inbox), Panel(recent));
-        var right = new StackPanel { Children = { inboxPanel, recentPanel } };
+        // 左右兩邊的下緣切齊：矮的那邊拉長
+        var right = new DockPanel { Children = { inboxPanel, recentPanel } };
+        DockPanel.SetDock(inboxPanel, Dock.Top);
         Grid.SetColumn(right, 2);
         var columns = new Grid
         {
-            ColumnDefinitions = { new() { Width = new GridLength(3, GridUnitType.Star) }, new() { Width = new GridLength(16) }, new() { Width = new GridLength(2, GridUnitType.Star) } },
+            ColumnDefinitions = { new() { Width = new GridLength(2, GridUnitType.Star) }, new() { Width = new GridLength(Gap) }, new() { Width = new GridLength(1, GridUnitType.Star) } },
             Children = { Panel(todayPanel), right },
         };
         foreach (var part in new UIElement[] { top, input, under, Panel(axis), columns }) page.Children.Add(part);
@@ -159,7 +166,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
         today.Children.Clear();
         var (tasks, done) = (TodayTasks(), DoneToday());
         foreach (var ev in Hub.EventsOn(DateTime.Today).Where(e => e.IsAllDay || e.End > DateTime.Now)) today.Children.Add(Row(TimelineView.BuildEventCard(ev, flat: true)));
-        foreach (var task in tasks) today.Children.Add(Row(TimelineView.BuildTaskCard(task)));
+        foreach (var task in tasks) today.Children.Add(Row(TimelineView.BuildTaskCard(task, flat: true)));
         if (today.Children.Count == 0) today.Children.Add(Quiet(done > 0 ? "今天的待辦都完成了。" : "今天沒有要處理的事。"));
 
         NoLastLine(today);
@@ -217,7 +224,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
                 InboxView.ApplyMove(task, backlog, today: !backlog);
                 Hub.Commit(ChangeSource.Tasks);
             }, "WsGhost", tip);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Children = { Move("今日", false, "設為今天截止並收入看板"), Move("待辦池", true, "收入待辦池") } };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, -GhostPad, 0), Children = { Move("今日", false, "設為今天截止並收入看板"), Move("待辦池", true, "收入待辦池") } };
             DockPanel.SetDock(actions, Dock.Right);
             inbox.Children.Add(Row(new Border { Child = new DockPanel { Children = { actions, Two(task.Title, InboxView.SourceLabel(task.Source)) } } }));
         }
@@ -245,11 +252,11 @@ sealed class HomeView : UserControl, IWorkspaceTabView
     {
         var title = new TextBlock { Text = text, FontSize = 16, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         title.SetResourceReference(TextBlock.ForegroundProperty, "Text");
-        var row = new DockPanel { MinHeight = 34, Margin = new Thickness(0, 0, 0, 8), LastChildFill = false };
+        var row = new DockPanel { MinHeight = 32, Margin = new Thickness(0, 0, 0, 12), LastChildFill = false };
         row.Children.Add(title);
         if (right == null) return row;
         DockPanel.SetDock(right, Dock.Right);
-        if (right is Button link) link.Margin = new Thickness(0, 0, -10, 0); // 文字對齊下面內容的右緣
+        ((FrameworkElement)right).Margin = new Thickness(0, 0, -GhostPad, 0); // 按鈕的文字對齊下面內容的右緣
         row.Children.Add(right);
         return row;
     }
@@ -269,7 +276,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
     // 每一區自己一個框，區塊之間才分得開。
     static Border Panel(UIElement child)
     {
-        var panel = new Border { CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(1), Padding = new Thickness(20, 12, 20, 12), Margin = new Thickness(0, 0, 0, 16), VerticalAlignment = VerticalAlignment.Top, Child = child };
+        var panel = new Border { CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(1), Padding = new Thickness(Gap, 16, Gap, 16), Margin = new Thickness(0, 0, 0, Gap), Child = child };
         panel.SetResourceReference(Border.BackgroundProperty, "WsBase"); // 有些主題的 WsRail 和卡片同色，會看不出卡片
         panel.SetResourceReference(Border.BorderBrushProperty, "OutlineVariant");
         return panel;
@@ -278,7 +285,7 @@ sealed class HomeView : UserControl, IWorkspaceTabView
     // 區塊已經有框，裡面的項目只用細線分開，不再一張張加框。
     static Border Row(Border row, Action? go = null)
     {
-        (row.CornerRadius, row.Margin, row.Padding, row.MinHeight) = (default, default, new Thickness(0, 9, 0, 9), 50);
+        (row.CornerRadius, row.Margin, row.Padding, row.MinHeight) = (default, default, new Thickness(0, 11, 0, 11), 56);
         (row.Background, row.BorderThickness) = (Brushes.Transparent, new Thickness(0, 0, 0, 1));
         row.SetResourceReference(Border.BorderBrushProperty, "Divider");
         if (go == null) return row;
