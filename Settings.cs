@@ -21,7 +21,6 @@ class Settings
     public bool BoardMap { get; set; } = true; // 白板右下角的小地圖
     public bool SidebarOpen { get; set; } // 工作站側邊欄上次拉開還是收起
     public int HomeDays { get; set; } = 1; // 首頁時間軸顯示幾天
-    public bool ShowMascot { get; set; } = true;
     public string Theme { get; set; } = ThemeFiles.DefaultId;
     public string? AccentOverride { get; set; } // null 或空字串代表使用該主題預設強調色
     public DateTime? LastDueNotice { get; set; }

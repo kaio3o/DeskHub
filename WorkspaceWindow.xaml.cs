@@ -16,7 +16,6 @@ public partial class WorkspaceWindow : Window
     const double SideClosed = 72, SideOpen = 288;
 
     HomeView? homeView;
-    readonly Mascot mascot;
     TimelineView? timelineView;
     KanbanView? kanbanView;
     readonly MiniCalendar calendar = new();
@@ -152,11 +151,6 @@ public partial class WorkspaceWindow : Window
         LoadWindowIcon();
         RestorePlacement();
         InitSidebar();
-        mascot = new Mascot(Logo.Source) { GoHome = () => SwitchTo(WorkspaceTab.Home) };
-        Grid.SetRowSpan(mascot, 2);
-        Panel.SetZIndex(mascot, 5);
-        PageArea.Children.Add(mascot);
-        ShowMascot();
         RefreshBadge();
 
         savePlacementTimer.Tick += (_, _) =>
@@ -199,16 +193,12 @@ public partial class WorkspaceWindow : Window
         SearchPalette.Open(this);
     }
 
-    void ShowMascot() => mascot.Visibility = Settings.Current.ShowMascot ? Visibility.Visible : Visibility.Collapsed;
-
     void RefreshBadge()
     {
         var count = InboxView.AllInbox().Count;
         InboxBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         InboxCount.Text = count > 99 ? "99+" : count.ToString();
     }
-
-    internal static (bool Compact, string Face, bool FromFile)? MascotForTest => instance?.mascot.StateForTest;
 
     void InitSidebar()
     {
@@ -344,9 +334,7 @@ public partial class WorkspaceWindow : Window
 
     void OnHubChanged(ChangeSource source)
     {
-        ShowMascot();
         RefreshBadge();
-        mascot.TasksChanged();
         if (homeView != null)
         {
             homeView.MarkDirty();
@@ -414,8 +402,6 @@ public partial class WorkspaceWindow : Window
         if (inNav) buttons[at].IsChecked = true;
         else foreach (var b in buttons) b.IsChecked = false;
         Motion.To(NavMarkBox, OpacityProperty, inNav ? 1 : 0, 140);
-
-        mascot.SetCompact(tab != WorkspaceTab.Home, IsLoaded);
 
         UserControl view = tab switch
         {
@@ -497,7 +483,6 @@ public partial class WorkspaceWindow : Window
     {
         savePlacementTimer.Stop();
         Hub.ChangedWithSource -= OnHubChanged;
-        mascot.Close();
         homeView = null;
         timelineView = null;
         kanbanView = null;
