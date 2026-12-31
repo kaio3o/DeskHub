@@ -81,14 +81,23 @@ static class AtomicFile
     }
 
     // Write beside, then swap: a crash mid-write leaves the old file intact.
-    public static void Write(string path, string content)
+    public static void Write(string path, string content) => Write(path, tmp => File.WriteAllText(tmp, content));
+
+    public static void Write(string path, Stream content) => Write(path, tmp =>
+    {
+        content.Position = 0; // 重試時從頭寫
+        using var file = File.Create(tmp);
+        content.CopyTo(file);
+    });
+
+    static void Write(string path, Action<string> fill)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                File.WriteAllText(path + ".tmp", content);
+                fill(path + ".tmp");
                 File.Move(path + ".tmp", path, overwrite: true);
                 return;
             }
@@ -110,11 +119,17 @@ class JsonStore<T> where T : new()
     public JsonStore(string path)
     {
         this.path = path;
-        if (!File.Exists(path)) return;
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        if (!File.Exists(path))
+        {
+            if (Path.GetFileName(path) is "todo.json" or "notes.json") SyncState.Forget(dir); // 檔案不見不是使用者刪了全部
+            return;
+        }
         // Read errors other than bad JSON propagate, so an unreadable file is never overwritten with an empty one.
         try { Value = JsonSerializer.Deserialize<T>(AtomicFile.Read(path), DataJson.Options) ?? new(); }
         catch (JsonException)
         {
+            if (Path.GetFileName(path) is "todo.json" or "notes.json") SyncState.Forget(dir);
             var backup = $"{path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
             File.Move(path, backup);
             Warning = "資料檔損壞，原檔已改名保留：" + backup;
@@ -130,6 +145,8 @@ static class BoardFiles
     public static string BoardsDir => Path.Combine(DataDir.Dir, "boards");
     public static string IndexPath => Path.Combine(BoardsDir, "index.json");
     public static string BoardPath(string id) => Path.Combine(BoardsDir, $"{SanitizeId(id)}.json");
+
+    public static bool IsSafeId(string id) => id.Length > 0 && SanitizeId(id) == id && !id.Equals("index", StringComparison.OrdinalIgnoreCase);
 
     static string SanitizeId(string id) =>
         string.Concat(id.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'));

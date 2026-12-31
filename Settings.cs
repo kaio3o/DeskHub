@@ -34,6 +34,8 @@ class Settings
     public bool BookmarkletEnabled { get; set; } // 複製書籤程式碼時才啟用，沒用到的人不必開著連接埠
     public int BookmarkletPort { get; set; } = BookmarkletServer.DefaultPort;
     public string BookmarkletToken { get; set; } = "";
+    public string SyncMode { get; set; } = ""; // 空字串代表只存本機，其他見 SyncService
+    public string SyncFolder { get; set; } = "";
     public bool GoogleTasksImport { get; set; } // 需要多一項授權，勾選後才要求
     public bool GitHubImport { get; set; }
     public Dictionary<string, HashSet<string>> ImportSeen { get; set; } = []; // 來源 → 看過而且還沒關閉的項目

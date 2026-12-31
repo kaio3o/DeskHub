@@ -26,6 +26,7 @@ static class GoogleCalendarService
     const string CalendarBase = "https://www.googleapis.com/calendar/v3";
     const string Scope = "https://www.googleapis.com/auth/calendar";
     const string TasksScope = "https://www.googleapis.com/auth/tasks.readonly";
+    const string DriveScope = "https://www.googleapis.com/auth/drive.file";
     const string TasksBase = "https://tasks.googleapis.com/tasks/v1";
 
     static readonly string TokenPath = Path.Combine(Settings.Dir, "google_auth.dat");
@@ -43,6 +44,7 @@ static class GoogleCalendarService
     public static string LastError { get; private set; } = "";
     public static bool NeedsReconnect { get; private set; } // 憑證失效，重試沒有用，要重新授權
     public static bool CanReadTasks => tokens?.Scope.Contains(TasksScope) == true;
+    public static bool CanUseDrive => tokens?.Scope.Contains(DriveScope) == true;
     public static string TasksStatus { get; private set; } = "";
     public static event Action? StateChanged;
 
@@ -64,14 +66,20 @@ static class GoogleCalendarService
     internal static void UseForTest(HttpMessageHandler google)
     {
         Http = new HttpClient(google);
-        tokens = new TokenData { AccessToken = "t", RefreshToken = "r", ExpiresAtUtc = DateTime.UtcNow.AddHours(1), Scope = TasksScope };
+        tokens = new TokenData { AccessToken = "t", RefreshToken = "r", ExpiresAtUtc = DateTime.UtcNow.AddHours(1), Scope = $"{TasksScope} {DriveScope}" };
     }
 
     static async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct = default)
     {
         var resp = await Http.SendAsync(req, ct);
-        if (resp.StatusCode == HttpStatusCode.Unauthorized && tokens != null) tokens.ExpiresAtUtc = default; // 授權被撤銷：下次先換新憑證，換不到就會要求重新連結
+        if (resp.StatusCode == HttpStatusCode.Unauthorized ) TokenRejected();
         return resp;
+    }
+
+    // 授權被撤銷：下次先換新憑證，換不到就會要求重新連結
+    internal static void TokenRejected()
+    {
+        if (tokens != null) tokens.ExpiresAtUtc = default;
     }
 
     public static void ScheduleTaskSync()
@@ -115,7 +123,7 @@ static class GoogleCalendarService
                 $"client_id={Uri.EscapeDataString(clientId)}" +
                 $"&redirect_uri={Uri.EscapeDataString(redirectUri)}" +
                 $"&response_type=code" +
-                $"&scope={Uri.EscapeDataString(Settings.Current.GoogleTasksImport ? $"{Scope} {TasksScope}" : Scope)}" +
+                $"&scope={Uri.EscapeDataString(Scope + (Settings.Current.GoogleTasksImport ? " " + TasksScope : "") + (Settings.Current.SyncMode == SyncService.Drive ? " " + DriveScope : ""))}" +
                 $"&code_challenge={Uri.EscapeDataString(challenge)}" +
                 $"&code_challenge_method=S256" +
                 $"&state={Uri.EscapeDataString(state)}" +
@@ -474,6 +482,10 @@ static class GoogleCalendarService
                 });
             }
 
+            // 裝置同步時，另一台可能已經替這個任務建立行程，只是紀錄還沒傳過來
+            if (string.IsNullOrEmpty(task.GoogleEventId) && await FindTaskEventAsync(access, calId, task.Id, ct) is { } found)
+                Application.Current?.Dispatcher.Invoke(() => task.GoogleEventId = found);
+
             var moveDate = true;
             var (remoteDate, deleted) = string.IsNullOrEmpty(task.GoogleEventId) ? (null, false) : await RemoteDateAsync(access, calId, task.GoogleEventId, ct);
             if (deleted)
@@ -557,6 +569,16 @@ static class GoogleCalendarService
     // 只有 Google 那邊改過、這邊沒動時才採用 Google 的日期；兩邊都改就以 DeskHub 為準。
     static bool RemoteWins(DateTime? synced, DateTime? local, DateTime remote) =>
         synced is DateTime s && remote != s.Date && local?.Date == s.Date;
+
+    static async Task<string?> FindTaskEventAsync(string access, string calId, string taskId, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{CalendarBase}/calendars/{Uri.EscapeDataString(calId)}/events?maxResults=1&privateExtendedProperty={Uri.EscapeDataString("deskhubTaskId=" + taskId)}");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        using var resp = await SendAsync(req, ct);
+        if (!resp.IsSuccessStatusCode) throw new InvalidOperationException($"讀取 Google 事件失敗：{(int)resp.StatusCode}"); // 不知道有沒有，就不能再建一個
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+        return doc.RootElement.TryGetProperty("items", out var items) && items.GetArrayLength() > 0 ? items[0].GetProperty("id").GetString() : null;
+    }
 
     // 找不到（404）可能只是換了帳號或日曆，不算刪除，交給後面重建。
     static async Task<(DateTime? Date, bool Deleted)> RemoteDateAsync(string access, string calId, string eventId, CancellationToken ct)
@@ -717,7 +739,7 @@ static class GoogleCalendarService
         return next;
     }
 
-    static async Task<string?> EnsureAccessTokenAsync(CancellationToken ct)
+    internal static async Task<string?> EnsureAccessTokenAsync(CancellationToken ct)
     {
         if (tokens == null) return null;
         if (!string.IsNullOrEmpty(tokens.AccessToken) && DateTime.UtcNow < tokens.ExpiresAtUtc)
@@ -821,7 +843,7 @@ static class GoogleCalendarService
         return dict;
     }
 
-    static string ExtractError(string json)
+    internal static string ExtractError(string json)
     {
         try
         {

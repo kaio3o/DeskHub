@@ -33,6 +33,7 @@ static class SelfTest
             Contracts();
             Layout();
             Themes();
+            await SyncTests.RunAsync(Path.Combine(dir, "sync"), Check);
             await OfflineAsync(Path.Combine(dir, "offline"));
             if (appPath != null) await LiveAsync(Path.Combine(dir, "live"), Path.GetFullPath(appPath));
         }

@@ -90,6 +90,7 @@ static class Hub
         Save();
         BoardStore.ForgetTaskBoards(); // 子白板以任務名稱顯示，任務改名後要重讀
         DispatchChanged(source);
+        if (source != ChangeSource.Sync) SyncService.Soon();
         if (triggerSync && Settings.Current.GoogleSyncTodo && GoogleCalendarService.IsConnected)
             GoogleCalendarService.ScheduleTaskSync();
     }

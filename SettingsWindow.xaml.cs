@@ -54,6 +54,10 @@ public partial class SettingsWindow : Window
         if (GoogleCalendarService.IsConnected)
             _ = LoadGoogleCalendarsAsync();
 
+        SyncModeBox.ItemsSource = new[] { "只存這台電腦", "同步資料夾（NAS、Syncthing、雲端硬碟桌面版）", "Google Drive" };
+        SyncService.StateChanged += OnSyncStateChanged;
+        RefreshSync();
+
         RefreshMcp();
         RefreshBookmarklet();
         Activated += (_, _) => { RefreshMcp(); RefreshBookmarklet(); };
@@ -69,10 +73,13 @@ public partial class SettingsWindow : Window
         {
             if (credSaveTimer.IsEnabled) { credSaveTimer.Stop(); Settings.Current.Save(); }
             GoogleCalendarService.StateChanged -= OnGoogleStateChanged;
+            SyncService.StateChanged -= OnSyncStateChanged;
             open = null;
         };
         ready = true;
     }
+
+    public static bool IsOpen => open != null;
 
     public static void RefreshThemes() => open?.BuildThemeCards();
 
@@ -523,6 +530,71 @@ public partial class SettingsWindow : Window
             Settings.Current.GitHubImport ? GitHubIssues.ImportAsync() : Task.CompletedTask,
             Settings.Current.GoogleTasksImport && GoogleCalendarService.IsConnected ? GoogleCalendarService.SyncAllAsync() : Task.CompletedTask);
         RefreshImports();
+    }
+
+    #endregion
+
+    #region 裝置同步
+
+    static readonly string[] SyncModes = ["", SyncService.Folder, SyncService.Drive];
+
+    void OnSyncStateChanged() => Dispatcher.BeginInvoke(RefreshSync);
+
+    void RefreshSync()
+    {
+        var s = Settings.Current;
+        SyncModeBox.SelectedIndex = Math.Max(0, Array.IndexOf(SyncModes, s.SyncMode));
+        SyncFolderRow.Visibility = s.SyncMode == SyncService.Folder ? Visibility.Visible : Visibility.Collapsed;
+        SyncFolderText.Text = s.SyncFolder;
+        SyncFolderText.ToolTip = s.SyncFolder.Length > 0 ? s.SyncFolder : null;
+        SyncNowBtn.IsEnabled = SyncService.Enabled && !SyncService.IsSyncing;
+        SyncReconnectBtn.Visibility = SyncService.Problem == SyncProblem.Reconnect ? Visibility.Visible : Visibility.Collapsed;
+        SyncStatusText.Text = !SyncService.Enabled ? "資料只存在這台電腦。"
+            : SyncService.IsSyncing ? "正在同步…"
+            : SyncService.LastError.Length > 0 ? "同步失敗：" + SyncService.LastError
+            : SyncService.LastSync is { } at ? $"上次同步 {at:M/d HH:mm}" : "還沒有同步過。";
+    }
+
+    async void SyncModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || SyncModes[SyncModeBox.SelectedIndex] is not { } mode || mode == Settings.Current.SyncMode) return;
+        if (mode == SyncService.Folder && !PickSyncFolder()) { RefreshSync(); return; }
+        await SwitchSyncAsync(mode);
+    }
+
+    async void PickSyncFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (PickSyncFolder()) await SwitchSyncAsync(SyncService.Folder);
+    }
+
+    bool PickSyncFolder()
+    {
+        var dialog = new OpenFolderDialog { Title = "選擇同步資料夾（每台電腦選同一個）" };
+        if (dialog.ShowDialog(this) != true) return false;
+        Message.Text = SyncService.FolderProblem(dialog.FolderName) ?? "";
+        if (Message.Text.Length > 0) return false;
+        Settings.Current.SyncFolder = dialog.FolderName;
+        return true;
+    }
+
+    async Task SwitchSyncAsync(string mode)
+    {
+        Settings.Current.SyncMode = mode;
+        Settings.Current.Save();
+        SyncService.Disconnect();
+        RefreshSync();
+        await SyncService.RunAsync();
+    }
+
+    async void SyncNowClick(object sender, RoutedEventArgs e) => await SyncService.RunAsync();
+
+    async void SyncReconnectClick(object sender, RoutedEventArgs e)
+    {
+        SyncReconnectBtn.IsEnabled = false;
+        Message.Text = Settings.Current.GoogleClientId.Length == 0 ? "請先在上面填入 Google OAuth Client ID。" : await SyncService.ReconnectAsync();
+        SyncReconnectBtn.IsEnabled = true;
+        RefreshSync();
+        RefreshGoogleUi();
     }
 
     #endregion

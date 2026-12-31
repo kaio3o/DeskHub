@@ -291,6 +291,15 @@ sealed partial class CanvasBoardView : UserControl, IWorkspaceTabView
         ApplyViewportFromBoard();
     }
 
+    // 別台刪掉了目前（或上層）的白板：換成不會存檔的替身，刪除後再由 EnsureSynced 打開其他白板。
+    public void Leave(string id)
+    {
+        if (navStack.All(x => x.BoardId != id)) return;
+        DismissQuickCreateCard();
+        board = new BoardData { Id = board.Id, Name = board.Name, Unread = true };
+        dirty = true;
+    }
+
     public void FlushSave()
     {
         ApplyOutline();
