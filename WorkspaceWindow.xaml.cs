@@ -92,6 +92,11 @@ public partial class WorkspaceWindow : Window
         if (instance.IsVisible && instance.activeTab == WorkspaceTab.Board) view.EnsureSynced();
     }
 
+    // 裝置同步：套用別台的內容之前，先把畫面上的白板存好。
+    internal static void FlushBoard() => instance?.boardView?.FlushSave();
+    internal static void LeaveBoard(string id) => instance?.boardView?.Leave(id);
+    internal static void ReopenBoard() => instance?.boardView?.EnsureSynced();
+
     internal static void BoardListChanged() => instance?.boardView?.RenderBoardTabs();
     internal static HomeView? HomeViewForTest => instance?.homeView;
     internal static CanvasBoardView? BoardViewForTest => instance?.boardView;

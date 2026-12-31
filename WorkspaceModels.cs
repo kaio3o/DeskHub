@@ -99,6 +99,7 @@ static class BoardStore
         if (TryLoadIndex() is { } index) BoardFiles.SaveBoard(board, index);
         else BoardFiles.WriteBoard(board); // 索引暫時讀不到：先保住內容，下次存檔再補進索引
         BoardText.BoardSaved(board.Id);
+        SyncService.Soon();
     }
 
     public static List<BoardIndexEntry> LoadTopLevelIndex() =>

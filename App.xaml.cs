@@ -57,7 +57,8 @@ public partial class App : Application
         tray = new TrayIcon(this);
         main = new MainWindow();
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        SessionEnding += (_, _) => Hub.Save();
+        SessionEnding += (_, _) => { Hub.Save(); SyncService.Flush(); };
+        Activated += (_, _) => SyncService.OnActivated();
         // Alt+F4 quits DeskHub rather than leaving it running with nothing on screen.
         main.Closing += (_, args) =>
         {
@@ -92,8 +93,7 @@ public partial class App : Application
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         Exit += (_, _) => SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
 
-        if (GoogleCalendarService.IsConnected)
-            _ = GoogleCalendarService.SyncAllAsync();
+        _ = SyncService.StartAsync();
         var lastGitHub = DateTime.MinValue;
 
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
@@ -115,6 +115,7 @@ public partial class App : Application
                 lastGitHub = DateTime.Now;
                 _ = GitHubIssues.ImportAsync();
             }
+            SyncService.Tick();
             Reminders.Check();
             Backup.Daily();
             var nowUtc = DateTime.UtcNow;
@@ -155,6 +156,7 @@ public partial class App : Application
         Pomodoro.Stop();
         WorkspaceWindow.ForceClose();
         Hub.Save();
+        SyncService.Flush();
         main.Remember();
         tray?.Dispose();
         Shutdown();
@@ -571,7 +573,8 @@ public partial class App : Application
         public string Start = "";
         public string LastPatch = "";
         public bool Revoked, TasksOff;
-        public bool Missing;
+        public bool Missing, Linked;
+        public int Created;
         public string Status = "confirmed";
 
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage req, CancellationToken ct)
@@ -584,11 +587,12 @@ public partial class App : Application
             if (url.Contains("tasks/v1")) return TasksOff ? Reply("""{"error":{"message":"disabled"}}""", 403) : url.Contains("pageToken")
                 ? Reply("""{"items":[{"id":"g2","title":"第二頁","status":"needsAction"},{"id":"g3","title":" "}]}""")
                 : Reply("""{"items":[{"id":"g1","title":"手機記的","notes":"備註","due":"2026-12-30T00:00:00.000Z","webViewLink":"https://tasks.google.com/task/g1"}],"nextPageToken":"p"}""");
+            if (url.Contains("privateExtendedProperty")) return Reply(Linked ? """{"items":[{"id":"e1"}]}""" : """{"items":[]}""");
             if (url.Contains("calendarList")) return Reply("""{"items":[{"id":"cal","summary":"主","primary":true,"accessRole":"owner"}]}""");
             if (req.Method == System.Net.Http.HttpMethod.Post || req.Method == System.Net.Http.HttpMethod.Patch)
             {
                 if (Missing && req.Method == System.Net.Http.HttpMethod.Patch) return Reply("{}", 404);
-                if (req.Method == System.Net.Http.HttpMethod.Post) (Missing, Status) = (false, "confirmed");
+                if (req.Method == System.Net.Http.HttpMethod.Post) (Missing, Status, Created) = (false, "confirmed", Created + 1);
                 LastPatch = await req.Content!.ReadAsStringAsync(ct);
                 if (System.Text.Json.Nodes.JsonNode.Parse(LastPatch)!["start"] is { } start) Start = start.ToJsonString();
                 return Reply("""{"id":"e1"}""");
@@ -638,6 +642,11 @@ public partial class App : Application
         google.Status = "cancelled";
         ok &= Sync() && google.Status == "cancelled" && !Hub.Tasks.Contains(task) && Hub.Trash is [var gone] && gone.Task == task;
         ok &= Trash.Restore(Hub.Trash[0]) && Sync() && google.Status == "confirmed" && Hub.Tasks.Contains(task);
+
+        // 另一台裝置已經建好行程、紀錄還沒傳過來：沿用，不再建一個
+        var created = google.Created;
+        (google.Linked, task.GoogleEventId) = (true, null);
+        ok &= Sync() && task.GoogleEventId == "e1" && google.Created == created;
 
         ok &= Wait(GoogleCalendarService.SyncAllAsync()) && Hub.GoogleEvents.Count == 255 && !GoogleCalendarService.NeedsReconnect;
         // Google Tasks 進收件匣，日期不受時區影響；丟掉的不再回來，讀不到時日曆照常同步
@@ -1065,7 +1074,7 @@ public partial class App : Application
         {
             var safeOk = DataSafetyTest() && TrashTest() && BackupTest(dir.CreateSubdirectory("backup").FullName)
                 && RepeatTest() && DueTimeTest() && IntakeTest(dir.FullName) && GoogleTest() && WorkspacePlacementTest() && HomeTest()
-                && ExchangeTest() && TaskFilesTest(dir.FullName) && ImageTextTest() && DailyTest() && ReviewTest() && GitHubTest() && OutlineTest(dir.FullName);
+                && ExchangeTest() && TaskFilesTest(dir.FullName) && ImageTextTest() && DailyTest() && ReviewTest() && GitHubTest() && OutlineTest(dir.FullName) && SyncSelfTest.Run(dir.CreateSubdirectory("sync").FullName);
 
             var path = Path.Combine(dir.FullName, "todo.json");
             var store = new JsonStore<List<TodoTask>>(path);

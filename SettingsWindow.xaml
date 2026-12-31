@@ -110,6 +110,31 @@
       </Border>
     </StackPanel>
 
+    <!-- 裝置同步 -->
+    <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
+            BorderThickness="1" CornerRadius="{DynamicResource CardCornerRadius}" Padding="14,12" Margin="0,10,0,0">
+      <StackPanel>
+        <DockPanel>
+          <Button x:Name="SyncNowBtn" DockPanel.Dock="Right" Content="立即同步" Click="SyncNowClick" MinHeight="26" Padding="10,2" Margin="6,0,0,0"/>
+          <TextBlock Text="裝置同步" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+        </DockPanel>
+        <TextBlock Text="讓多台電腦的待辦、隨手記和白板保持一致。設定、主題和回收桶不會同步；同步的內容沒有另外加密。" Foreground="{DynamicResource Subtle}"
+                   FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap"/>
+        <DockPanel Margin="0,10,0,0">
+          <TextBlock Text="同步方式" Width="82" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+          <ComboBox x:Name="SyncModeBox" SelectionChanged="SyncModeChanged" AutomationProperties.Name="裝置同步方式"/>
+        </DockPanel>
+        <DockPanel x:Name="SyncFolderRow" Margin="0,8,0,0">
+          <TextBlock Text="資料夾" Width="82" VerticalAlignment="Center" Foreground="{DynamicResource Subtle}" FontSize="12.5"/>
+          <Button DockPanel.Dock="Right" Content="選擇…" Click="PickSyncFolderClick" MinHeight="26" Padding="10,2" Margin="6,0,0,0" AutomationProperties.Name="選擇同步資料夾"/>
+          <TextBlock x:Name="SyncFolderText" VerticalAlignment="Center" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+        <TextBlock x:Name="SyncStatusText" Foreground="{DynamicResource Subtle}" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap"/>
+        <Button x:Name="SyncReconnectBtn" Style="{StaticResource PrimaryButton}" Content="重新連結 Google 帳號以授權雲端硬碟" Click="SyncReconnectClick"
+                HorizontalAlignment="Left" MinHeight="28" Padding="10,2" Margin="0,8,0,0" Visibility="Collapsed"/>
+      </StackPanel>
+    </Border>
+
     <!-- AI 工具連線 -->
     <Border Background="{DynamicResource DialogCard}" BorderBrush="{DynamicResource OutlineVariant}"
             BorderThickness="1" CornerRadius="{DynamicResource CardCornerRadius}" Padding="14,12" Margin="0,10,0,0">

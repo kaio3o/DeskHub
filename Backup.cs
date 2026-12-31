@@ -186,6 +186,7 @@ static class Backup
         List<(string Name, string Text)> current;
         try { current = ReadTexts(dir); }
         catch (JsonException) { current = ReadTexts(MoveBrokenSettings(dir)); }
+        SyncState.Forget(dir); // 備份比較舊：沒有的資料是還沒建立，不是使用者刪除
         Pack(Path.Combine(dir, "backups", $"還原前-{DateTime.Now:yyyyMMdd-HHmmss}.zip"), current, []);
 
         var settingsPath = Path.Combine(from, "settings.json");
